@@ -66,9 +66,11 @@ changing anything here, run `publish.bat` to push the update.
    preset orbits, tempo sync, blend weights, smoothing (fixed, or following
    the stem's level) - the same controls and the same math as the Pd rig's
    `pd/spatial` abstractions. **Off** takes a source out of the blend.
-6. **Output**: *Headphones* or *Quad speakers* (a 4-channel sound card as
+6. **Output**: *Headphones*, *Quad speakers* (a 4-channel sound card as
    the default playback device - the rig's `quad_pan.pd`, speakers at ±45
-   and ±135 degrees), and *Swap L/R* (sound and LED strip together).
+   and ±135 degrees) or *5.1* (the sound card set to 5.1 speakers: the quad
+   mix plus a centre speaker for the stems you tick and a sub for everything
+   below 120 Hz), and *Swap L/R* (sound and LED strip together).
 7. **Hand Tracking (camera)** turns on the webcam and tracks up to two
    hands (MediaPipe, on-device - no video leaves the page). The camera
    frame is the room seen from above with you in the middle: your hand is
@@ -159,7 +161,7 @@ and `serve.bat` / `publish.bat` run it so the zip always matches the code.
 | Songs | Streamed from disk by `readsf~` | Decoded fully into memory when selected, with progress shown (~2 MB/s of song per six stems; the previous song is freed first, so only one is ever in memory) |
 | Playlist | Drag to reorder, `bridge/playlist.json` | Drag to reorder, remembered in the browser |
 | Stem setups | Numbered presets + song-attached, files on disk | Same model, browser storage; **same export file** both ways |
-| Output | Headphones / quad, L/R swap | Same (quad needs a 4-channel default device) |
+| Output | Headphones / quad / 5.1 (centre stems + sub), L/R swap | Same (quad needs a 4-channel default device, 5.1 a 6-channel one) |
 | Recording | `writesf~` + ffmpeg MP3 | WAV or MP3 download |
 | Drum parts | `pipeline/split_drums.py` | Helper 1.1, same model and method |
 | LED strip | WLED over UDP from the bridge | Same renderer, through the helper |

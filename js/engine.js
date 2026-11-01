@@ -20,6 +20,7 @@
 //   stereo mix -> master volume -> L/R swap ─┐
 //                                            ├─ crossfade -> speakers 1-2
 //   quad mix   -> master volume ─────────────┘            -> speakers 3-4 (quad only)
+//   5.1: quad front -> 1-2, centre (ticked stems) -> 3, sub (120 Hz low-pass) -> 4, quad rear -> 5-6
 // The quad mix is pd/quad_pan.pd per chain: four speakers at -45, 45,
 // -135, 135 degrees, gain cos(min(distance, 90)) each. Recording taps the
 // stereo mix after the swap - what the headphones hear - as writesf~ does.
@@ -43,7 +44,10 @@
       this.nodes = {};                     // per-stem graph
       this.panMode = 'pd';                 // 'pd' | 'hrtf'
       this.lrSwap = false;
-      this.quad = false;
+      this.quad = false;                   // the speaker panners are playing (quad or 5.1)
+      this.output = 'stereo';              // 'stereo' | 'quad' | '5.1' (the rig's address 31: 0 / 1 / 2)
+      this.centre = {};                    // stem -> on the 5.1 centre speaker alone (the rig's 180+i)
+      this.subLevel = 0.5;                 // 5.1 sub: every stem below 120 Hz, this loud (the rig's 39)
       this.volume = {}; this.muted = {}; this.solo = new Set();
       for (const s of stems) { this.volume[s] = 1; this.muted[s] = false; }
       this.masterVolume = 0.4;
@@ -89,6 +93,14 @@
       // Master volume, once per mix (the patch's two [*~] after each bus).
       this.master = g(this.masterVolume, 2);
       this.qmaster = g(this.masterVolume, 4);
+      // 5.1 centre and sub, mono: each stem's mono mix at its level feeds both (n.mlev). The sub is
+      // two 12 dB/oct low-passes at 120 Hz (the rig: two one-pole lop~ 120) x subLevel.
+      this.cmaster = g(this.masterVolume, 1);
+      this.subSum = g(1, 1);
+      const lp = () => { const f = ctx.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = 120; f.Q.value = 0.707; return f; };
+      const lp1 = lp(), lp2 = lp();
+      this.smaster = g(this.masterVolume * this.subLevel, 1);
+      this.subSum.connect(lp1); lp1.connect(lp2); lp2.connect(this.smaster);
 
       // L/R swap: L' = L(1-s) + Rs, R' = R(1-s) + Ls.
       const split = ctx.createChannelSplitter(2);
@@ -100,9 +112,11 @@
       split.connect(this.swap.RR, 1); this.swap.RR.connect(this.post, 0, 1);
       split.connect(this.swap.LR, 0); this.swap.LR.connect(this.post, 0, 1);
 
-      // Stereo vs quad: speakers 1-2 crossfade from the stereo mix to the
-      // quad front pair, 3-4 carry the quad rear pair only in quad mode.
-      this.final = ctx.createChannelMerger(4);
+      // Stereo vs quad vs 5.1: speakers 1-2 crossfade from the stereo mix to the
+      // quad front pair; 3-4 carry the quad rear pair in quad mode, the centre and
+      // the sub in 5.1, where the rear pair moves to 5-6 (FL FR C LFE SL SR, the
+      // order browsers and Windows use for 5.1).
+      this.final = ctx.createChannelMerger(6);
       const postSplit = ctx.createChannelSplitter(2);
       this.post.connect(postSplit);
       this.stereoGate = [g(1), g(1)];
@@ -111,6 +125,10 @@
       this.qmaster.connect(qSplit);
       this.quadGate = [g(0), g(0), g(0), g(0)];
       this.quadGate.forEach((n, k) => { qSplit.connect(n, k); n.connect(this.final, 0, k); });
+      this.rearGate = [g(0), g(0)];
+      this.rearGate.forEach((n, k) => { qSplit.connect(n, 2 + k); n.connect(this.final, 0, 4 + k); });
+      this.centreGate = g(0); this.cmaster.connect(this.centreGate); this.centreGate.connect(this.final, 0, 2);
+      this.subGate = g(0); this.smaster.connect(this.subGate); this.subGate.connect(this.final, 0, 3);
       // 'discrete' so a stereo device keeps speakers 1-2 as they are rather
       // than folding 3-4 into them at half level.
       const dest = ctx.destination;
@@ -185,6 +203,13 @@
       n.leakQ = ctx.createGain(); n.leakQ.gain.value = this.leak * Math.SQRT1_2;
       n.leakIn.connect(n.leakQ);
       for (let k = 0; k < 4; k++) n.leakQ.connect(n.qmerge, 0, k);
+      // 5.1: the stem's mono mix at its level (_applyLevel) into the sub, and into the centre through
+      // n.cen (_applyCentre: 1 - leak while the stem is on the centre, plus its share of the leak).
+      n.mlev = ctx.createGain(); n.mlev.channelCount = 1; n.mlev.channelCountMode = 'explicit';
+      n.mlev.gain.value = BRANCH_GAIN;
+      n.leakIn.connect(n.mlev); n.mlev.connect(this.subSum);
+      n.cen = ctx.createGain(); n.cen.gain.value = 0;
+      n.mlev.connect(n.cen); n.cen.connect(this.cmaster);
       const merger = ctx.createChannelMerger(2);
       merger.connect(n.dry);
       for (let c = 0; c < 2; c++) {
@@ -212,6 +237,7 @@
         n.chains.push(ch);
       }
       this.nodes[stem] = n;
+      this._applyCentre(stem, true);
       this._applyAzimuth(stem, this.azimuth[stem], true);
       this._applyLevel(stem, true);
       const w = this.fxWanted[stem];
@@ -389,6 +415,7 @@
         n.dry.gain.setTargetAtTime(1 - this.leak, t, 0.02);
         n.leakSt.gain.setTargetAtTime(this.leak * Math.SQRT1_2, t, 0.02);
         n.leakQ.gain.setTargetAtTime(this.leak * Math.SQRT1_2, t, 0.02);
+        this._applyCentre(s, false);
         this._applyQuad(s, this.azimuth[s], false);
       }
     }
@@ -405,26 +432,55 @@
     // How many speakers the output device offers (after ensure()).
     get maxChannels() { return this.ctx ? this.ctx.destination.maxChannelCount : 2; }
     get quadSupported() { return this.maxChannels >= 4; }
+    get surroundSupported() { return this.maxChannels >= 6; }
 
-    // Four-speaker output (the rig's address 31). False if the device the
-    // browser is playing to has fewer than four channels - browsers only
-    // expose what the OS reports for the default output.
-    setQuad(on) {
-      if (on && this.ctx && !this.quadSupported) return false;
-      this.quad = !!on;
+    // Speaker output (the rig's address 31): 'stereo' (headphones), 'quad' (four
+    // speakers) or '5.1' (front pair, centre, sub, rear pair). False if the device the
+    // browser is playing to has too few channels - browsers only expose what the OS
+    // reports for the default output (Windows: the speaker setup of the device).
+    setOutput(mode) {
+      if (!['stereo', 'quad', '5.1'].includes(mode)) mode = 'stereo';
+      const need = mode === '5.1' ? 6 : mode === 'quad' ? 4 : 2;
+      if (need > 2 && this.ctx && this.maxChannels < need) return false;
+      const before = this.output;
+      this.output = mode;
+      this.quad = mode !== 'stereo';
       if (!this.ctx) return true;
       const dest = this.ctx.destination;
-      if (this.quad) {
-        try { dest.channelCount = 4; } catch (e) { this.quad = false; return false; }
-        for (const s of this.stems) this._applyQuad(s, this.azimuth[s], true);
+      if (need > dest.channelCount) {
+        try { dest.channelCount = need; } catch (e) { this.output = before; this.quad = before !== 'stereo'; return false; }
       }
-      const t = this.ctx.currentTime, q = this.quad ? 1 : 0;
-      this.stereoGate.forEach((n) => n.gain.setTargetAtTime(1 - q, t, 0.007));
-      this.quadGate.forEach((n) => n.gain.setTargetAtTime(q, t, 0.007));
-      // Back to two channels once the ramp is over, so a stereo device is
-      // not left driving four.
-      if (!this.quad) setTimeout(() => { if (!this.quad) { try { dest.channelCount = 2; } catch (e) {} } }, 100);
+      for (const s of this.stems) { this._applyCentre(s, false); if (this.quad) this._applyQuad(s, this.azimuth[s], false); }
+      const t = this.ctx.currentTime, q = this.quad ? 1 : 0, f = mode === '5.1' ? 1 : 0;
+      const ramp = (n, v) => n.gain.setTargetAtTime(v, t, 0.007);
+      this.stereoGate.forEach((n) => ramp(n, 1 - q));
+      this.quadGate.forEach((n, k) => ramp(n, k < 2 ? q : q * (1 - f)));
+      this.rearGate.forEach((n) => ramp(n, f));
+      ramp(this.centreGate, f); ramp(this.subGate, f);
+      // Down to the channels the mode needs once the ramp is over, so a stereo
+      // device is not left driving four or six.
+      if (need < dest.channelCount) setTimeout(() => { if (this.output === mode) { try { dest.channelCount = need; } catch (e) {} } }, 100);
       return true;
+    }
+    setQuad(on) { return this.setOutput(on ? 'quad' : 'stereo'); }
+
+    // 5.1: the stem plays from the centre speaker alone instead of the panned speakers.
+    setCentre(stem, on) {
+      this.centre[stem] = !!on;
+      if (!this.ctx || !this.nodes[stem]) return;
+      this._applyCentre(stem, false);
+      this._applyQuad(stem, this.azimuth[stem], false);
+    }
+    _centreOn(stem) { return this.output === '5.1' && !!this.centre[stem]; }
+    _applyCentre(stem, immediate) {
+      const n = this.nodes[stem];
+      if (!n) return;
+      const v = (this._centreOn(stem) ? 1 - this.leak : 0) + this.leak * Math.SQRT1_2;
+      if (immediate) n.cen.gain.value = v; else n.cen.gain.setTargetAtTime(v, this.ctx.currentTime, 0.02);
+    }
+    setSubLevel(v) {
+      this.subLevel = Math.max(0, Math.min(1, Number(v) || 0));
+      if (this.ctx) this.smaster.gain.setTargetAtTime(this.masterVolume * this.subLevel, this.ctx.currentTime, 0.02);
     }
 
     // Absolute azimuth in degrees, 0 = front, +90 = right, +-180 = behind.
@@ -467,7 +523,7 @@
       for (let c = 0; c < 2; c++) {
         const angle = deg + (c === 0 ? -w / 2 : w / 2);
         n.chains[c].quad.forEach((q, k) => {
-          const v = quadGain(angle, SPEAKERS[k]) * (1 - this.leak);
+          const v = quadGain(angle, SPEAKERS[k]) * (1 - this.leak) * (this._centreOn(stem) ? 0 : 1);
           if (immediate) q.gain.value = v; else q.gain.setTargetAtTime(v, t, RAMP_TAU);
         });
       }
@@ -533,7 +589,7 @@
     }
     _applyLevel(stem, immediate) {
       const g = BRANCH_GAIN * (this.silent(stem) ? 0 : this.volume[stem]);
-      for (const p of [this.nodes[stem].out.gain, this.nodes[stem].qout.gain]) {
+      for (const p of [this.nodes[stem].out.gain, this.nodes[stem].qout.gain, this.nodes[stem].mlev.gain]) {
         if (immediate) p.value = g; else p.setTargetAtTime(g, this.ctx.currentTime, 0.02);
       }
     }
@@ -542,6 +598,8 @@
       if (!this.ctx) return;
       this.master.gain.setTargetAtTime(v, this.ctx.currentTime, 0.02);
       this.qmaster.gain.setTargetAtTime(v, this.ctx.currentTime, 0.02);
+      this.cmaster.gain.setTargetAtTime(v, this.ctx.currentTime, 0.02);
+      this.smaster.gain.setTargetAtTime(v * this.subLevel, this.ctx.currentTime, 0.02);
     }
 
     /* ---------------- song loading ---------------- */

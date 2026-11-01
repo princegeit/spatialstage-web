@@ -2385,30 +2385,67 @@ try { const v = Number(localStorage.getItem('ss-leak')); if (v > 0 && v <= 1) { 
 
 bindSegRow($('panModeRow'), (v) => { engine.setPanMode(v); setSegActive($('panModeRow'), v); });
 
-/* ---------------- output: quad speakers, L/R swap ---------------- */
+/* ---------------- output: quad / 5.1 speakers, L/R swap ---------------- */
 
+// Output mode (the rig's Output row): 'stereo' | 'quad' | '5.1'. In 5.1 the centre speaker plays
+// the ticked stems (alone, off the panned speakers) and the sub every stem below 120 Hz.
+const OUTPUT_MODES = ['stereo', 'quad', '5.1'];
 const quadOutputRow = $('quadOutputRow'), lrSwapRow = $('lrSwapRow');
-const outputPrefs = Object.assign({ quad: false, lrSwap: false }, pref('output', {}));
+const centreRow = $('centreRow'), subSlider = $('subSlider');
+const outputPrefs = Object.assign({ quad: false, lrSwap: false, mode: '', centre: [], subLevel: 0.5 }, pref('output', {}));
+if (!OUTPUT_MODES.includes(outputPrefs.mode)) outputPrefs.mode = outputPrefs.quad ? 'quad' : 'stereo';
+for (const s of outputPrefs.centre) engine.setCentre(s, true);
+engine.setSubLevel(outputPrefs.subLevel);
 function showOutput() {
-  setSegActive(quadOutputRow, engine.quad ? 1 : 0);
+  setSegActive(quadOutputRow, OUTPUT_MODES.indexOf(engine.output));
   setSegActive(lrSwapRow, engine.lrSwap ? 1 : 0);
-}
-function setQuad(on, quiet) {
-  const ok = engine.setQuad(on);
-  if (!ok) {
-    if (!quiet) toast('This output has ' + engine.maxChannels + ' channels. Quad needs a 4-channel (or 5.1/7.1) sound card set as the default playback device.', 6000);
-    engine.setQuad(false);
+  $('surroundPanel').hidden = engine.output !== '5.1';
+  const stems = ALL_STEMS.filter((s) => !IS_INPUT.has(s) || inputAdded[s]);
+  const key = stems.join(',') + '|' + stems.filter((s) => engine.centre[s]).join(',');
+  if (centreRow.dataset.key !== key) {
+    centreRow.dataset.key = key;
+    centreRow.innerHTML = '';
+    for (const s of stems) {
+      const b = document.createElement('button');
+      b.className = 'seg-btn' + (engine.centre[s] ? ' active' : '');
+      b.dataset.stem = s;
+      b.textContent = stemTitle(s);
+      b.setAttribute('aria-pressed', String(!!engine.centre[s]));
+      centreRow.appendChild(b);
+    }
   }
-  outputPrefs.quad = engine.quad; setPref('output', outputPrefs);
+  if (document.activeElement !== subSlider) subSlider.value = String(engine.subLevel);
+  $('subLabel').textContent = 'Sub ' + Math.round(engine.subLevel * 100) + '% \u2014 every stem below 120 Hz';
+}
+function setOutput(mode, quiet) {
+  if (!engine.setOutput(mode)) {
+    if (!quiet) toast('This output has ' + engine.maxChannels + ' channels. ' + (mode === '5.1'
+      ? '5.1 needs the sound card set to 5.1 speakers (Windows Sound settings > Configure) as the default playback device.'
+      : 'Quad needs a 4-channel (or 5.1/7.1) sound card set as the default playback device.'), 6000);
+    if (mode === '5.1' && engine.quadSupported) engine.setOutput('quad'); else engine.setOutput('stereo');
+  }
+  if (!quiet) { outputPrefs.mode = engine.output; outputPrefs.quad = engine.quad; setPref('output', outputPrefs); }
   showOutput();
 }
 // Called once audio has started (the device's channel count is only known then).
 function applyOutputPrefs() {
   engine.setLrSwap(outputPrefs.lrSwap);
-  if (outputPrefs.quad) setQuad(true, true);
+  if (outputPrefs.mode !== 'stereo') setOutput(outputPrefs.mode, true);
   showOutput();
 }
-bindSegRow(quadOutputRow, async (v) => { await engine.ensure(); setQuad(v === 1); buzz(15); });
+bindSegRow(quadOutputRow, async (v) => { await engine.ensure(); setOutput(OUTPUT_MODES[v] || 'stereo'); buzz(15); });
+centreRow.addEventListener('click', (ev) => {
+  const b = ev.target.closest('.seg-btn');
+  if (!b) return;
+  engine.setCentre(b.dataset.stem, !engine.centre[b.dataset.stem]);
+  outputPrefs.centre = ALL_STEMS.filter((s) => engine.centre[s]); setPref('output', outputPrefs);
+  showOutput(); buzz(15);
+});
+subSlider.addEventListener('input', () => {
+  engine.setSubLevel(Number(subSlider.value));
+  outputPrefs.subLevel = engine.subLevel; setPref('output', outputPrefs);
+  showOutput();
+});
 bindSegRow(lrSwapRow, (v) => {
   engine.setLrSwap(v === 1);
   outputPrefs.lrSwap = v === 1; setPref('output', outputPrefs);
@@ -2656,7 +2693,7 @@ $('extRemoveBtn').addEventListener('click', async () => {
   if (!stem) return;
   openExtPanel(stem);
   liveSettings[stem].pair = 0;
-  inputAdded[stem] = false;
+  inputAdded[stem] = false; showOutput();
   saveLive();
   await engine.setLive(stem, { pair: 0 }).catch(() => {});
   refreshAddStem(); refreshCards(); requestRadar(); updateStemLabel();
@@ -2665,7 +2702,7 @@ function refreshAddStem() { addStemBtn.hidden = !INPUT_STEMS.some((s) => !inputA
 addStemBtn.addEventListener('click', () => {
   const stem = INPUT_STEMS.find((s) => !inputAdded[s]);
   if (!stem) return;
-  inputAdded[stem] = true;
+  inputAdded[stem] = true; showOutput();
   if (!liveSettings[stem].pair) liveSettings[stem].pair = 0;
   saveLive();
   refreshAddStem(); refreshCards(); requestRadar(); updateStemLabel();

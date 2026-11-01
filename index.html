@@ -301,6 +301,10 @@
   .led-btn.open { background: rgba(255,255,255,0.16); }
   .led-btn[hidden] { display: none; }
   #ledPanel, #outputPanel { margin-top: 12px; padding-top: 12px; border-top: 1px solid rgba(255,255,255,0.08); }
+  #surroundPanel { margin-bottom: 10px; }
+  #surroundPanel .chip-row { margin-bottom: 8px; }
+  .chip-row .seg-btn { flex: 0 0 auto; min-width: 0; padding-left: 10px; padding-right: 10px; }
+  #subSlider { width: 100%; }
   #ledPanel[hidden] { display: none; }
   input[type=color] { width: 44px; height: 28px; padding: 0; border: 1px solid rgba(255,255,255,0.2); border-radius: 6px; background: none; }
   .seg-btn.off.active { background: rgba(255,255,255,0.1); border-color: #888; color: #ccc; }
@@ -913,10 +917,18 @@
       <input type="range" id="leakSlider" min="0" max="1" step="0.01" value="0" aria-label="Leak of every stem to all speakers">
     </div>
     <div id="outputPanel">
-      <div class="field-label">Output &mdash; headphones (stereo) or four speakers (a 4-channel sound card)</div>
+      <div class="field-label">Output &mdash; headphones (stereo), four speakers (a 4-channel sound card) or 5.1 (plus centre + sub)</div>
       <div class="seg-row" id="quadOutputRow">
         <button class="seg-btn active" data-value="0">Headphones</button>
         <button class="seg-btn" data-value="1">Quad speakers</button>
+        <button class="seg-btn" data-value="2">5.1</button>
+      </div>
+      <div id="surroundPanel" hidden>
+        <div class="hint">Windows: set the sound card to 5.1 speakers. Front: green jack. Centre + sub: orange jack (or pink retasked to Center/Subwoofer). Rears: black jack (or blue retasked).</div>
+        <div class="field-label">Centre speaker &mdash; ticked stems play from the centre alone (none ticked = off)</div>
+        <div class="seg-row chip-row" id="centreRow"></div>
+        <span class="field-label" id="subLabel">Sub 50%</span>
+        <input type="range" id="subSlider" min="0" max="1" step="0.01" value="0.5" aria-label="Sub level: every stem below 120 Hz">
       </div>
       <div class="field-label">Left / right &mdash; sound and LED strip together (swap if the room feels back-to-front)</div>
       <div class="seg-row" id="lrSwapRow">
