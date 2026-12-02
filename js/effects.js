@@ -27,6 +27,28 @@
   ];
   const COUNT = LIST.length;
 
+  // Band that moves (the frequency filter on each stem): with it on, only bandLo..bandHi Hz of the
+  // stem follows its motion; everything below and above stays at the stem's resting position (where
+  // it is placed, with no motion added). Both rigs split the stem the same way: band = two high-pass
+  // then two low-pass biquads, Q 0.5, RBJ cookbook (Web Audio's BiquadFilterNode; Pd biquad~ with the
+  // same formulas, pd/spatial/generate_effects.py), the rest = the stem minus the band, so the two add
+  // up to the stem exactly. Each pair sits at BAND_STAGE x bandLo / bandHi / BAND_STAGE so the edges
+  // are -3 dB. The rest plays from the stem's resting position. Pd address 200+i: on lo hi.
+  const BAND_DEFAULTS = { bandOn: 0, bandLo: 250, bandHi: 4000 };
+  const BAND_STAGE = Math.sqrt(Math.pow(2, 1 / 4) - 1);   // 0.435: four first-order slopes, -3 dB at the edge
+  const BAND_PRESETS = [
+    { key: 'bass', name: 'Bass', lo: 20, hi: 250 },
+    { key: 'lowmid', name: 'Low mids', lo: 250, hi: 1000 },
+    { key: 'mid', name: 'Mids', lo: 1000, hi: 4000 },
+    { key: 'high', name: 'Highs', lo: 4000, hi: 20000 },
+  ];
+  const BAND_MIN = 20, BAND_MAX = 20000;
+  // The two filter frequencies from a band (lo and hi in either order).
+  function bandStages(lo, hi) {
+    const a = Math.min(lo, hi), b = Math.max(lo, hi);
+    return { hp: a * BAND_STAGE, lp: b / BAND_STAGE };
+  }
+
   // The knob from an angle in degrees: 0 at front, 1 behind.
   const wrap180 = (d) => ((d + 180) % 360 + 360) % 360 - 180;
   const knobOf = (deg) => Math.min(1, Math.abs(wrap180(deg)) / 180);
@@ -43,7 +65,7 @@
     };
   }
   function defaults(index, stemCount) {
-    return Object.assign({ fx: 0, fxMix: 1, ctl: null }, motionDefaults(index, stemCount));
+    return Object.assign({ fx: 0, fxMix: 1, ctl: null }, BAND_DEFAULTS, motionDefaults(index, stemCount));
   }
 
   const num = (v, d) => (Number.isFinite(Number(v)) ? Number(v) : d);
@@ -53,6 +75,8 @@
     switch (param) {
       case 'fx': return Number.isInteger(v) && v >= 0 && v < COUNT ? v : undefined;
       case 'fxMix': return Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : undefined;
+      case 'bandOn': return v === 0 || v === 1 ? v : undefined;
+      case 'bandLo': case 'bandHi': return Number.isFinite(v) ? Math.round(Math.max(BAND_MIN, Math.min(BAND_MAX, v))) : undefined;
       case 'ctl': return value === 'spatial' || value === 'phone' || value === 'cam' ? value : value === null ? null : undefined;
       case 'fftMode': return [0, 1, 2, 4, 5, 6].includes(v) ? v : undefined;
       case 'presetMode': return Number.isFinite(v) ? (v >= 0.5 ? 1 : 0) : undefined;
@@ -112,7 +136,7 @@
     crush: (k, mix) => ({ bits: 16 - 13 * k, wet: mix, dry: 1 - mix }),
   };
 
-  const api = { LIST, COUNT, knobOf, defaults, motionDefaults, clean, normalise, isOn, params, ECHO_S, CHORUS_MS, CHORUS_HZ };
+  const api = { LIST, COUNT, BAND_DEFAULTS, BAND_STAGE, BAND_PRESETS, BAND_MIN, BAND_MAX, bandStages, knobOf, defaults, motionDefaults, clean, normalise, isOn, params, ECHO_S, CHORUS_MS, CHORUS_HZ };
   if (typeof window !== 'undefined') window.SSEffects = api;
   if (typeof module !== 'undefined') module.exports = api;
 })();

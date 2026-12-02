@@ -65,6 +65,9 @@
       for (const s of stems) this.azimuth[s] = geometry[s].azimuth;
       this.fxWanted = {};                  // stem -> { type, mix } (setEffect before the audio starts)
       this.fxKnob = {};                    // stem -> 0..1, the knob FxMotion turns
+      this.band = {};                      // stem -> { on, lo, hi }: the band that moves (setBand)
+      this.rest = {};                      // stem -> where the still part of a banded stem sits (setRestAzimuth)
+      for (const s of stems) this.rest[s] = geometry[s].azimuth;
     }
 
     // The AudioContext must be created/resumed from a user gesture on every
@@ -158,7 +161,16 @@
       n.fxOut = ctx.createGain(); n.fxOut.channelCount = 2; n.fxOut.channelCountMode = 'explicit';
       n.input.connect(n.fxDry); n.fxDry.connect(n.fxOut);
       n.fx = { type: 0, mix: 1, knob: this.fxKnob[stem] || 0, unit: null };
-      n.fxOut.connect(n.dop); n.dop.connect(n.distLp); n.distLp.connect(n.distGain); n.distGain.connect(n.split);
+      n.fxOut.connect(n.dop); n.dop.connect(n.distLp); n.distLp.connect(n.distGain);
+      // Band that moves (setBand, js/effects.js): n.full is the whole stem. Off, it reaches the
+      // panners through n.bypass; on, only the band does, and the rest goes to a second, fixed
+      // panner at the stem's resting position (_buildBand). The leak / centre / sub taps keep
+      // reading the whole stem.
+      n.full = ctx.createGain(); n.full.channelCount = 2; n.full.channelCountMode = 'explicit';
+      n.distGain.connect(n.full);
+      n.bypass = ctx.createGain(); n.bypass.gain.value = 1;
+      n.full.connect(n.bypass); n.bypass.connect(n.split);
+      n.band = null;
       n.dist = { gain: 1, cutoff: 20000, delayMs: 0 };
       // Level: BRANCH_GAIN * volume * (muted ? 0 : 1), ramped like Pd's line~ 20 ms.
       n.out.gain.value = BRANCH_GAIN;
@@ -197,7 +209,9 @@
       n.dry = ctx.createGain(); n.dry.gain.value = 1 - this.leak;
       n.dry.connect(n.out);
       n.leakIn = ctx.createGain(); n.leakIn.channelCount = 1; n.leakIn.channelCountMode = 'explicit';
-      n.split.connect(n.leakIn, 0); n.split.connect(n.leakIn, 1);
+      n.fullSplit = ctx.createChannelSplitter(2);
+      n.full.connect(n.fullSplit);
+      n.fullSplit.connect(n.leakIn, 0); n.fullSplit.connect(n.leakIn, 1);
       n.leakSt = ctx.createGain(); n.leakSt.gain.value = this.leak * Math.SQRT1_2;
       n.leakIn.connect(n.leakSt); n.leakSt.connect(n.out);
       n.leakQ = ctx.createGain(); n.leakQ.gain.value = this.leak * Math.SQRT1_2;
@@ -242,7 +256,85 @@
       this._applyLevel(stem, true);
       const w = this.fxWanted[stem];
       if (w && w.type) this._buildEffect(stem, w.type, w.mix);
+      if (this.band[stem] && this.band[stem].on) this._applyBand(stem, true);
       return n;
+    }
+
+    /* ---------------- band that moves (js/effects.js BAND_*; the rig's spatial/stem-band) ---------------- */
+
+    // Only lo..hi Hz of the stem follows its motion; the rest stays at its resting position.
+    setBand(stem, on, lo, hi) {
+      this.band[stem] = { on: !!on, lo: Number(lo) || 250, hi: Number(hi) || 4000 };
+      if (this.ctx && this.nodes[stem]) this._applyBand(stem, false);
+    }
+    // Where the still part sits: the stem's position without its motion (motion.js, every tick).
+    setRestAzimuth(stem, deg) {
+      const a = wrap180(deg);
+      if (Math.abs(a - this.rest[stem]) < 0.01) return;
+      this.rest[stem] = a;
+      const n = this.nodes[stem];
+      if (n && n.band) this._applyRest(stem, false);
+    }
+
+    _applyBand(stem, immediate) {
+      const n = this.nodes[stem], b = this.band[stem];
+      if (!b || (!b.on && !n.band)) return;
+      if (!n.band) this._buildBand(stem);
+      const t = this.ctx.currentTime, on = b.on ? 1 : 0;
+      const set = (param, v, tau) => immediate ? (param.value = v) : param.setTargetAtTime(v, t, tau || 0.02);
+      const f = SSEffects.bandStages(b.lo, b.hi), nyq = this.ctx.sampleRate / 2;
+      for (const h of n.band.hp) set(h.frequency, Math.min(nyq, f.hp), 0.03);
+      for (const l of n.band.lp) set(l.frequency, Math.min(nyq, f.lp), 0.03);
+      set(n.bypass.gain, 1 - on);
+      set(n.band.move.gain, on);
+      set(n.band.still.gain, on);
+      this._applyRest(stem, immediate);
+    }
+
+    // The band (two Q 0.5 high-passes then two Q 0.5 low-passes, the rig's biquad~ x4), the rest
+    // (the stem minus the band) and its panner: the classic gains + ITD and the quad gains, as
+    // _applyAzimuth sets for the moving part, at the resting position.
+    _buildBand(stem) {
+      const ctx = this.ctx, n = this.nodes[stem];
+      // Q 0.5 (critically damped); Web Audio reads a low/high-pass Q in dB, so 20 log10(0.5).
+      const bq = (type) => { const f = ctx.createBiquadFilter(); f.type = type; f.Q.value = -6.0206; return f; };
+      const B = { hp: [bq('highpass'), bq('highpass')], lp: [bq('lowpass'), bq('lowpass')], chains: [] };
+      n.full.connect(B.hp[0]); B.hp[0].connect(B.hp[1]); B.hp[1].connect(B.lp[0]); B.lp[0].connect(B.lp[1]);
+      B.move = ctx.createGain(); B.move.gain.value = 0;
+      B.lp[1].connect(B.move); B.move.connect(n.split);
+      B.diff = ctx.createGain(); B.diff.channelCount = 2; B.diff.channelCountMode = 'explicit';
+      B.neg = ctx.createGain(); B.neg.gain.value = -1;
+      n.full.connect(B.diff); B.lp[1].connect(B.neg); B.neg.connect(B.diff);
+      B.still = ctx.createGain(); B.still.gain.value = 0;
+      B.diff.connect(B.still);
+      const split = ctx.createChannelSplitter(2), merger = ctx.createChannelMerger(2);
+      B.still.connect(split); merger.connect(n.dry);
+      for (let c = 0; c < 2; c++) {
+        const ch = { dL: ctx.createDelay(0.05), dR: ctx.createDelay(0.05), gL: ctx.createGain(), gR: ctx.createGain() };
+        split.connect(ch.dL, c); split.connect(ch.dR, c);
+        ch.dL.connect(ch.gL); ch.dR.connect(ch.gR);
+        ch.gL.connect(merger, 0, 0); ch.gR.connect(merger, 0, 1);
+        ch.quad = SPEAKERS.map((_, k) => { const q = ctx.createGain(); q.gain.value = 0; split.connect(q, c); q.connect(n.qmerge, 0, k); return q; });
+        B.chains.push(ch);
+      }
+      n.band = B;
+      this._applyRest(stem, true);
+    }
+
+    _applyRest(stem, immediate) {
+      const n = this.nodes[stem], B = n.band;
+      if (!B) return;
+      const w = this.geometry[stem].width || 0, t = this.ctx.currentTime, deg = this.rest[stem];
+      const set = (param, v) => immediate ? (param.value = v) : param.setTargetAtTime(v, t, RAMP_TAU);
+      for (let c = 0; c < 2; c++) {
+        const angle = deg + (c === 0 ? -w / 2 : w / 2);
+        const s = Math.sin(angle * Math.PI / 180), theta = (s * 0.5 + 0.5) * Math.PI / 2, ch = B.chains[c];
+        set(ch.gL.gain, Math.cos(theta));
+        set(ch.gR.gain, Math.sin(theta));
+        set(ch.dL.delayTime, BASE_DELAY_S + ITD_S * s);
+        set(ch.dR.delayTime, BASE_DELAY_S - ITD_S * s);
+        ch.quad.forEach((q, k) => set(q.gain, quadGain(angle, SPEAKERS[k]) * (1 - this.leak) * (this._centreOn(stem) ? 0 : 1)));
+      }
     }
 
     /* ---------------- effects (the Effects menu, js/effects.js) ---------------- */
@@ -527,6 +619,7 @@
           if (immediate) q.gain.value = v; else q.gain.setTargetAtTime(v, t, RAMP_TAU);
         });
       }
+      if (n.band && !immediate) this._applyRest(stem, false);
     }
 
     // RMS of the newest 512 samples of the stem's own (pre-fader) mono mix,

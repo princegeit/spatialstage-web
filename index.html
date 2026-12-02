@@ -741,6 +741,12 @@
       <div class="spatial-title"><span>EFFECTS &mdash; <span id="fxStemName"></span></span><button id="fxCloseBtn" class="close-btn" title="Close" aria-label="Close effects panel">&times;</button></div>
       <div class="field-label">Stem</div>
       <div class="seg-row" id="fxStemRow"></div>
+      <div class="field-label">Band that moves &mdash; only these frequencies follow the stem's motion; the rest stays where the stem is placed</div>
+      <div class="seg-row" id="fxBandRow"></div>
+      <div id="fxBandBlock" hidden>
+        <div class="weight-row"><label>From</label><input type="range" id="fxBandLo" min="0" max="1000" step="1"><output id="fxBandLoOut"></output></div>
+        <div class="weight-row"><label>To</label><input type="range" id="fxBandHi" min="0" max="1000" step="1"><output id="fxBandHiOut"></output></div>
+      </div>
       <div class="field-label">Effect the knob drives</div>
       <div class="seg-row" id="fxTypeRow"></div>
       <div class="fx-now">

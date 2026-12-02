@@ -205,6 +205,9 @@
       }
       this._events(dt, engine, geometryBase);
       engine.setAzimuth(this.stem, this.effective);
+      // Band that moves: the part of the stem outside the band sits where the stem would be with no
+      // motion - its reference point (or, unarmed, where the whole stem is parked).
+      engine.setRestAzimuth(this.stem, this.armed ? wrap180(geometryBase + p.base) : this.effective);
     }
 
     // The preset and FFT sources for this tick: returns the preset's azimuth and leaves the FFT's

@@ -895,6 +895,7 @@ function sendFx(stem, param, value) {
   motion.setFxParam(stem, param, value);
   if (param === 'fx' || param === 'fxMix') engine.setEffect(stem, fxSt[stem].fx, fxSt[stem].fxMix);
   if (param === 'ctl') motion.setFxPhone(stem, 0);   // a new source starts from the knob's rest
+  if (param.startsWith('band')) engine.setBand(stem, fxSt[stem].bandOn, fxSt[stem].bandLo, fxSt[stem].bandHi);
   saveFx();
 }
 // Restore what this browser had.
@@ -904,6 +905,7 @@ function sendFx(stem, param, value) {
     const v = SSEffects.normalise(saved && saved[s], i, ALL_STEMS.length);
     for (const k in v) motion.setFxParam(s, k, v[k]);
     engine.setEffect(s, v.fx, v.fxMix);
+    engine.setBand(s, v.bandOn, v.bandLo, v.bandHi);
   });
 })();
 
@@ -929,15 +931,15 @@ $('fxCloseBtn').addEventListener('click', () => { if (activeFxStem) openFxPanel(
 let fxStemSig = '';
 function renderFxStemRow() {
   const shown = ALL_STEMS.filter(stemShown);
-  const sig = shown.join(',') + '|' + shown.map((s) => fxSt[s].fx).join(',');
+  const sig = shown.join(',') + '|' + shown.map((s) => fxSt[s].fx + ':' + fxSt[s].bandOn).join(',');
   if (sig !== fxStemSig) {
     fxStemSig = sig;
     fxStemRow.textContent = '';
     for (const s of shown) {
       const b = document.createElement('button');
       b.className = 'seg-btn'; b.dataset.value = s;
-      b.textContent = stemTitle(s) + (fxSt[s].fx ? ' ·' : '');
-      b.title = fxSt[s].fx ? SSEffects.LIST[fxSt[s].fx].name : 'no effect';
+      b.textContent = stemTitle(s) + (fxSt[s].fx || fxSt[s].bandOn ? ' ·' : '');
+      b.title = (fxSt[s].fx ? SSEffects.LIST[fxSt[s].fx].name : 'no effect') + (fxSt[s].bandOn ? ', band ' + fxSt[s].bandLo + '-' + fxSt[s].bandHi + ' Hz moves' : '');
       b.addEventListener('click', () => { activeFxStem = s; refreshFxPanel(); refreshCards(); });
       fxStemRow.appendChild(b);
     }
@@ -952,6 +954,48 @@ bindSegRow(fxTypeRow, (v) => {
   if (v > 0 && !fxSt[stem].ctl) sendFx(stem, 'ctl', 'spatial');   // picking an effect is asking to hear the knob move
   refreshFxPanel(); refreshCards(); syncSources();
 });
+// Band that moves (js/effects.js BAND_*): Off or a preset; From / To set any band, 20 Hz - 20 kHz on a
+// log scale. Only that band of the stem follows its motion; the rest stays at its resting position.
+const fxBandRow = $('fxBandRow'), fxBandLoEl = $('fxBandLo'), fxBandHiEl = $('fxBandHi');
+const bandPos = (hz) => Math.round(1000 * Math.log(hz / 20) / Math.log(1000));
+const bandHz = (v) => Math.round(20 * Math.pow(1000, v / 1000));
+const fmtHz = (hz) => hz >= 1000 ? (hz / 1000).toFixed(hz >= 10000 ? 0 : 1) + ' kHz' : hz + ' Hz';
+[{ name: 'Off' }, ...SSEffects.BAND_PRESETS].forEach((b, k) => {
+  const el = document.createElement('button');
+  el.className = 'seg-btn'; el.dataset.value = k - 1; el.textContent = b.name;
+  el.title = b.lo ? fmtHz(b.lo) + ' to ' + fmtHz(b.hi) + ' moves' : 'the whole stem moves';
+  fxBandRow.appendChild(el);
+});
+bindSegRow(fxBandRow, (v) => {
+  const stem = activeFxStem;
+  if (!stem) return;
+  if (v < 0) sendFx(stem, 'bandOn', 0);
+  else { const b = SSEffects.BAND_PRESETS[v]; sendFx(stem, 'bandLo', b.lo); sendFx(stem, 'bandHi', b.hi); sendFx(stem, 'bandOn', 1); }
+  refreshFxPanel();
+});
+for (const [el, param] of [[fxBandLoEl, 'bandLo'], [fxBandHiEl, 'bandHi']]) {
+  el.addEventListener('input', () => {
+    const stem = activeFxStem;
+    if (!stem) return;
+    const st = fxSt[stem];
+    let hz = bandHz(Number(el.value));
+    // From stays at least a third of an octave below To.
+    hz = param === 'bandLo' ? Math.min(hz, Math.round(st.bandHi / 1.26)) : Math.max(hz, Math.round(st.bandLo * 1.26));
+    sendFx(stem, param, hz);
+    if (!st.bandOn) sendFx(stem, 'bandOn', 1);
+    refreshFxPanel();
+  });
+}
+const BAND_BUSY_WEB = (el) => document.activeElement === el;
+function refreshFxBand(st) {
+  const k = SSEffects.BAND_PRESETS.findIndex((b) => b.lo === st.bandLo && b.hi === st.bandHi);
+  fxBandRow.querySelectorAll('.seg-btn').forEach((b) => b.classList.toggle('active', Number(b.dataset.value) === (!st.bandOn ? -1 : k >= 0 ? k : -2)));   // -2: a custom band, no button lit
+  $('fxBandBlock').hidden = !st.bandOn;
+  if (!BAND_BUSY_WEB(fxBandLoEl)) fxBandLoEl.value = bandPos(st.bandLo);
+  if (!BAND_BUSY_WEB(fxBandHiEl)) fxBandHiEl.value = bandPos(st.bandHi);
+  $('fxBandLoOut').textContent = fmtHz(st.bandLo);
+  $('fxBandHiOut').textContent = fmtHz(st.bandHi);
+}
 bindSegRow(fxCtlRow, (v) => {
   const stem = activeFxStem;
   if (!stem) return;
@@ -1021,6 +1065,7 @@ function refreshFxPanel() {
   $('fxStemName').style.color = STEM_COLOR[stem];
   renderFxStemRow();
   setSegActive(fxTypeRow, st.fx);
+  refreshFxBand(st);
   setSegActive(fxCtlRow, st.ctl || 'none');
   $('fxCtlHint').textContent = FX_CTL_HINT[st.ctl || 'none'];
   if (document.activeElement !== fxMixEl) fxMixEl.value = st.fxMix;
