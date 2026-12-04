@@ -895,7 +895,7 @@ function sendFx(stem, param, value) {
   motion.setFxParam(stem, param, value);
   if (param === 'fx' || param === 'fxMix') engine.setEffect(stem, fxSt[stem].fx, fxSt[stem].fxMix);
   if (param === 'ctl') motion.setFxPhone(stem, 0);   // a new source starts from the knob's rest
-  if (param.startsWith('band')) engine.setBand(stem, fxSt[stem].bandOn, fxSt[stem].bandLo, fxSt[stem].bandHi);
+  if (param.startsWith('band')) engine.setBand(stem, fxSt[stem].bandOn, fxSt[stem].bandLo, fxSt[stem].bandHi, fxSt[stem].bandListen);
   saveFx();
 }
 // Restore what this browser had.
@@ -905,7 +905,7 @@ function sendFx(stem, param, value) {
     const v = SSEffects.normalise(saved && saved[s], i, ALL_STEMS.length);
     for (const k in v) motion.setFxParam(s, k, v[k]);
     engine.setEffect(s, v.fx, v.fxMix);
-    engine.setBand(s, v.bandOn, v.bandLo, v.bandHi);
+    engine.setBand(s, v.bandOn, v.bandLo, v.bandHi, v.bandListen);
   });
 })();
 
@@ -956,6 +956,7 @@ bindSegRow(fxTypeRow, (v) => {
 });
 // Band that moves (js/effects.js BAND_*): Off or a preset; From / To set any band, 20 Hz - 20 kHz on a
 // log scale. Only that band of the stem follows its motion; the rest stays at its resting position.
+const fxBandListenRow = $('fxBandListenRow');
 const fxBandRow = $('fxBandRow'), fxBandLoEl = $('fxBandLo'), fxBandHiEl = $('fxBandHi');
 const bandPos = (hz) => Math.round(1000 * Math.log(hz / 20) / Math.log(1000));
 const bandHz = (v) => Math.round(20 * Math.pow(1000, v / 1000));
@@ -969,7 +970,7 @@ const fmtHz = (hz) => hz >= 1000 ? (hz / 1000).toFixed(hz >= 10000 ? 0 : 1) + ' 
 bindSegRow(fxBandRow, (v) => {
   const stem = activeFxStem;
   if (!stem) return;
-  if (v < 0) sendFx(stem, 'bandOn', 0);
+  if (v < 0) { sendFx(stem, 'bandOn', 0); sendFx(stem, 'bandListen', 0); }
   else { const b = SSEffects.BAND_PRESETS[v]; sendFx(stem, 'bandLo', b.lo); sendFx(stem, 'bandHi', b.hi); sendFx(stem, 'bandOn', 1); }
   refreshFxPanel();
 });
@@ -987,7 +988,18 @@ for (const [el, param] of [[fxBandLoEl, 'bandLo'], [fxBandHiEl, 'bandHi']]) {
   });
 }
 const BAND_BUSY_WEB = (el) => document.activeElement === el;
+bindSegRow(fxBandListenRow, (v) => { if (activeFxStem) { sendFx(activeFxStem, 'bandListen', v); refreshFxPanel(); } });
+// What the band holds, in words, and a warning when it is too low or too narrow to carry much.
+function bandHint(st) {
+  const lo = Math.min(st.bandLo, st.bandHi), hi = Math.max(st.bandLo, st.bandHi);
+  let t = fmtHz(lo) + ' to ' + fmtHz(hi) + ' follows the motion; the rest stays where the stem is placed. You hear the split only while the stem is moving (Motion control: Spatial, Phone or Camera). Moving only / Still only play one part alone.';
+  if (hi <= 60) t = 'Almost nothing in most stems lives below 60 Hz: with this band nearly all of the stem stays still. ' + t;
+  else if (hi / lo < 2) t = 'This band is under an octave wide, so very little of the stem moves. ' + t;
+  return t;
+}
 function refreshFxBand(st) {
+  setSegActive(fxBandListenRow, st.bandListen);
+  $('fxBandHint').textContent = bandHint(st);
   const k = SSEffects.BAND_PRESETS.findIndex((b) => b.lo === st.bandLo && b.hi === st.bandHi);
   fxBandRow.querySelectorAll('.seg-btn').forEach((b) => b.classList.toggle('active', Number(b.dataset.value) === (!st.bandOn ? -1 : k >= 0 ? k : -2)));   // -2: a custom band, no button lit
   $('fxBandBlock').hidden = !st.bandOn;

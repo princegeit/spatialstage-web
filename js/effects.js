@@ -33,8 +33,10 @@
   // then two low-pass biquads, Q 0.5, RBJ cookbook (Web Audio's BiquadFilterNode; Pd biquad~ with the
   // same formulas, pd/spatial/generate_effects.py), the rest = the stem minus the band, so the two add
   // up to the stem exactly. Each pair sits at BAND_STAGE x bandLo / bandHi / BAND_STAGE so the edges
-  // are -3 dB. The rest plays from the stem's resting position. Pd address 200+i: on lo hi.
-  const BAND_DEFAULTS = { bandOn: 0, bandLo: 250, bandHi: 4000 };
+  // are -3 dB. The rest plays from the stem's resting position. Pd address 200+i: on lo hi listen.
+  // bandListen: what is heard while the band is on - 0 both parts, 1 the moving band alone, 2 the still rest
+  // alone (to find the split by ear). Back to 0 whenever the band is switched off.
+  const BAND_DEFAULTS = { bandOn: 0, bandLo: 250, bandHi: 4000, bandListen: 0 };
   const BAND_STAGE = Math.sqrt(Math.pow(2, 1 / 4) - 1);   // 0.435: four first-order slopes, -3 dB at the edge
   const BAND_PRESETS = [
     { key: 'bass', name: 'Bass', lo: 20, hi: 250 },
@@ -76,6 +78,7 @@
       case 'fx': return Number.isInteger(v) && v >= 0 && v < COUNT ? v : undefined;
       case 'fxMix': return Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : undefined;
       case 'bandOn': return v === 0 || v === 1 ? v : undefined;
+      case 'bandListen': return v === 0 || v === 1 || v === 2 ? v : undefined;
       case 'bandLo': case 'bandHi': return Number.isFinite(v) ? Math.round(Math.max(BAND_MIN, Math.min(BAND_MAX, v))) : undefined;
       case 'ctl': return value === 'spatial' || value === 'phone' || value === 'cam' ? value : value === null ? null : undefined;
       case 'fftMode': return [0, 1, 2, 4, 5, 6].includes(v) ? v : undefined;

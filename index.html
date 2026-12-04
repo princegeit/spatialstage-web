@@ -746,6 +746,13 @@
       <div id="fxBandBlock" hidden>
         <div class="weight-row"><label>From</label><input type="range" id="fxBandLo" min="0" max="1000" step="1"><output id="fxBandLoOut"></output></div>
         <div class="weight-row"><label>To</label><input type="range" id="fxBandHi" min="0" max="1000" step="1"><output id="fxBandHiOut"></output></div>
+        <div class="field-label">Hear</div>
+        <div class="seg-row" id="fxBandListenRow">
+          <button class="seg-btn" data-value="0">Both</button>
+          <button class="seg-btn" data-value="1">Moving only</button>
+          <button class="seg-btn" data-value="2">Still only</button>
+        </div>
+        <div class="hint left" id="fxBandHint"></div>
       </div>
       <div class="field-label">Effect the knob drives</div>
       <div class="seg-row" id="fxTypeRow"></div>

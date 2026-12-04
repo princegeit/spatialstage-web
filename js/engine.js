@@ -263,8 +263,9 @@
     /* ---------------- band that moves (js/effects.js BAND_*; the rig's spatial/stem-band) ---------------- */
 
     // Only lo..hi Hz of the stem follows its motion; the rest stays at its resting position.
-    setBand(stem, on, lo, hi) {
-      this.band[stem] = { on: !!on, lo: Number(lo) || 250, hi: Number(hi) || 4000 };
+    // listen: 0 both parts, 1 the moving band alone, 2 the still rest alone.
+    setBand(stem, on, lo, hi, listen) {
+      this.band[stem] = { on: !!on, lo: Number(lo) || 250, hi: Number(hi) || 4000, listen: Number(listen) || 0 };
       if (this.ctx && this.nodes[stem]) this._applyBand(stem, false);
     }
     // Where the still part sits: the stem's position without its motion (motion.js, every tick).
@@ -286,8 +287,8 @@
       for (const h of n.band.hp) set(h.frequency, Math.min(nyq, f.hp), 0.03);
       for (const l of n.band.lp) set(l.frequency, Math.min(nyq, f.lp), 0.03);
       set(n.bypass.gain, 1 - on);
-      set(n.band.move.gain, on);
-      set(n.band.still.gain, on);
+      set(n.band.move.gain, on * (b.listen === 2 ? 0 : 1));
+      set(n.band.still.gain, on * (b.listen === 1 ? 0 : 1));
       this._applyRest(stem, immediate);
     }
 
