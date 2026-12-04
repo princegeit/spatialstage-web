@@ -955,7 +955,7 @@ bindSegRow(fxTypeRow, (v) => {
   refreshFxPanel(); refreshCards(); syncSources();
 });
 // Band that moves (js/effects.js BAND_*): Off or a preset; From / To set any band, 20 Hz - 20 kHz on a
-// log scale. Only that band of the stem follows its motion; the rest stays at its resting position.
+// log scale. Only that band of the stem follows its motion; the rest stays at front centre.
 const fxBandListenRow = $('fxBandListenRow');
 const fxBandRow = $('fxBandRow'), fxBandLoEl = $('fxBandLo'), fxBandHiEl = $('fxBandHi');
 const bandPos = (hz) => Math.round(1000 * Math.log(hz / 20) / Math.log(1000));
@@ -992,7 +992,7 @@ bindSegRow(fxBandListenRow, (v) => { if (activeFxStem) { sendFx(activeFxStem, 'b
 // What the band holds, in words, and a warning when it is too low or too narrow to carry much.
 function bandHint(st) {
   const lo = Math.min(st.bandLo, st.bandHi), hi = Math.max(st.bandLo, st.bandHi);
-  let t = fmtHz(lo) + ' to ' + fmtHz(hi) + ' follows the motion; the rest stays where the stem is placed. You hear the split only while the stem is moving (Motion control: Spatial, Phone or Camera). Moving only / Still only play one part alone.';
+  let t = fmtHz(lo) + ' to ' + fmtHz(hi) + ' follows the motion; the rest stays in front, centred. You hear the split only while the stem is moving (Motion control: Spatial, Phone or Camera). Moving only / Still only play one part alone.';
   if (hi <= 60) t = 'Almost nothing in most stems lives below 60 Hz: with this band nearly all of the stem stays still. ' + t;
   else if (hi / lo < 2) t = 'This band is under an octave wide, so very little of the stem moves. ' + t;
   return t;

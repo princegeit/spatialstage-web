@@ -66,8 +66,8 @@
       this.fxWanted = {};                  // stem -> { type, mix } (setEffect before the audio starts)
       this.fxKnob = {};                    // stem -> 0..1, the knob FxMotion turns
       this.band = {};                      // stem -> { on, lo, hi }: the band that moves (setBand)
-      this.rest = {};                      // stem -> where the still part of a banded stem sits (setRestAzimuth)
-      for (const s of stems) this.rest[s] = geometry[s].azimuth;
+      this.rest = {};                      // stem -> where the still part of a banded stem sits: front centre
+      for (const s of stems) this.rest[s] = 0;
     }
 
     // The AudioContext must be created/resumed from a user gesture on every
@@ -164,7 +164,7 @@
       n.fxOut.connect(n.dop); n.dop.connect(n.distLp); n.distLp.connect(n.distGain);
       // Band that moves (setBand, js/effects.js): n.full is the whole stem. Off, it reaches the
       // panners through n.bypass; on, only the band does, and the rest goes to a second, fixed
-      // panner at the stem's resting position (_buildBand). The leak / centre / sub taps keep
+      // panner at front centre (_buildBand). The leak / centre / sub taps keep
       // reading the whole stem.
       n.full = ctx.createGain(); n.full.channelCount = 2; n.full.channelCountMode = 'explicit';
       n.distGain.connect(n.full);
@@ -262,7 +262,7 @@
 
     /* ---------------- band that moves (js/effects.js BAND_*; the rig's spatial/stem-band) ---------------- */
 
-    // Only lo..hi Hz of the stem follows its motion; the rest stays at its resting position.
+    // Only lo..hi Hz of the stem follows its motion; the rest stays at front centre.
     // listen: 0 both parts, 1 the moving band alone, 2 the still rest alone.
     setBand(stem, on, lo, hi, listen) {
       this.band[stem] = { on: !!on, lo: Number(lo) || 250, hi: Number(hi) || 4000, listen: Number(listen) || 0 };
@@ -294,7 +294,7 @@
 
     // The band (two Q 0.5 high-passes then two Q 0.5 low-passes, the rig's biquad~ x4), the rest
     // (the stem minus the band) and its panner: the classic gains + ITD and the quad gains, as
-    // _applyAzimuth sets for the moving part, at the resting position.
+    // _applyAzimuth sets for the moving part, held at front centre.
     _buildBand(stem) {
       const ctx = this.ctx, n = this.nodes[stem];
       // Q 0.5 (critically damped); Web Audio reads a low/high-pass Q in dB, so 20 log10(0.5).

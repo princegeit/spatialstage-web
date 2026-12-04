@@ -28,12 +28,12 @@
   const COUNT = LIST.length;
 
   // Band that moves (the frequency filter on each stem): with it on, only bandLo..bandHi Hz of the
-  // stem follows its motion; everything below and above stays at the stem's resting position (where
-  // it is placed, with no motion added). Both rigs split the stem the same way: band = two high-pass
+  // stem follows its motion; everything below and above stays at front centre (at the stem's
+  // own stereo width). Both rigs split the stem the same way: band = two high-pass
   // then two low-pass biquads, Q 0.5, RBJ cookbook (Web Audio's BiquadFilterNode; Pd biquad~ with the
   // same formulas, pd/spatial/generate_effects.py), the rest = the stem minus the band, so the two add
   // up to the stem exactly. Each pair sits at BAND_STAGE x bandLo / bandHi / BAND_STAGE so the edges
-  // are -3 dB. The rest plays from the stem's resting position. Pd address 200+i: on lo hi listen.
+  // are -3 dB. The rest plays from front centre. Pd address 200+i: on lo hi listen.
   // bandListen: what is heard while the band is on - 0 both parts, 1 the moving band alone, 2 the still rest
   // alone (to find the split by ear). Back to 0 whenever the band is switched off.
   const BAND_DEFAULTS = { bandOn: 0, bandLo: 250, bandHi: 4000, bandListen: 0 };
