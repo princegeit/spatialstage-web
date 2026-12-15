@@ -33,6 +33,21 @@ API, all under http://127.0.0.1:47800/v1 - JSON unless it says otherwise:
   GET    /wled/scan                 look for WLED controllers on this PC's
                                     local network(s): [{ip, name, version,
                                     leds}]. Takes a few seconds.
+  POST   /online?url=               download the audio of a link (YouTube,
+                                    SoundCloud, ... anything yt-dlp knows) for
+                                    an input stem; installs yt-dlp the first
+                                    time. Up to 30 minutes, no live streams.
+  GET    /online/<id>               its progress, title and duration
+  GET    /online/<id>/audio         the audio as downloaded (m4a / webm /
+                                    ...: the browser decodes it itself)
+  DELETE /online/<id>               cancel it / delete the file
+  GET    /live                      live separation: installed? installing?
+  POST   /live/install              install it: ONNX Runtime and the model
+                                    (about 70 MB, once)
+  GET    /live/stream?rate=&buffer=&lite=
+                                    a WebSocket: the page's sound in, its
+                                    vocals, drums and bass out while it plays
+                                    (live_separate.py)
 <id> is "<key>-<model>", <key> being the page's SHA-256 (hex) of the file.
 
 Environment:
@@ -59,13 +74,19 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 from urllib.request import urlopen
 
-VERSION = "1.2.0"
+VERSION = "1.4.1"
 HOST = "127.0.0.1"
 PORT = int(os.environ.get("SPATIALSTAGE_HELPER_PORT", "47800"))
 APP_DIR = Path(__file__).resolve().parent
+if str(APP_DIR) not in sys.path:     # the installer's portable Python does not look in the program's own folder
+    sys.path.insert(0, str(APP_DIR))
+import live_separate  # noqa: E402
 HOME = Path(os.environ.get("SPATIALSTAGE_HELPER_HOME") or APP_DIR.parent).resolve()
 SONGS_DIR = HOME / "songs"
 WORK_DIR = HOME / "work"
+ONLINE_DIR = HOME / "online"
+ONLINE_MAX_SECONDS = 30 * 60     # the browser holds the whole thing decoded in memory
+ONLINE_KEEP = 8                  # downloads kept on disk; older ones are deleted
 WORKER = APP_DIR / "separate_worker.py"
 DRUMS_WORKER = APP_DIR / "drums_worker.py"
 DRUM_MODEL_DIR = HOME / "models" / "drumsep"
@@ -84,7 +105,7 @@ MODELS = {
 }
 DEFAULT_MODEL = "htdemucs_6s"
 
-ALLOWED_ORIGINS = {"https://princegeit.github.io", "null"}  # "null" = the page opened from a file
+ALLOWED_ORIGINS = {"https://princegeit.github.io", "null", "file://"}  # the last two: the page opened from a file
 ALLOWED_ORIGINS |= {o.strip().rstrip("/") for o in os.environ.get("SPATIALSTAGE_HELPER_ORIGINS", "").split(",") if o.strip()}
 LOCAL_ORIGIN = re.compile(r"^http://(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$")
 KEY_RE = re.compile(r"^[0-9a-f]{16,64}$")
@@ -405,6 +426,118 @@ def scan_wled():
     return sorted(found, key=lambda r: ipaddress.ip_address(r["ip"]))
 
 
+# ------------------------------------------------------- online audio --
+# A link's audio for one of the page's input stems: yt-dlp (pip-installed into
+# the helper's own Python the first time it is needed) downloads the best audio
+# stream as it is - no ffmpeg needed, the browser decodes m4a / webm itself.
+
+online_jobs = {}
+online_lock = threading.Lock()
+ytdlp = {"installed": None}
+ONLINE_ID_RE = re.compile(r"^[0-9a-f]{32}$")
+AUDIO_TYPES = {".m4a": "audio/mp4", ".mp4": "audio/mp4", ".webm": "audio/webm", ".opus": "audio/ogg",
+               ".ogg": "audio/ogg", ".mp3": "audio/mpeg", ".wav": "audio/wav", ".flac": "audio/flac", ".aac": "audio/aac"}
+
+
+def ytdlp_installed():
+    if ytdlp["installed"] is None:
+        try:
+            r = subprocess.run([sys.executable, "-m", "yt_dlp", "--version"], capture_output=True, timeout=120,
+                               creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
+            ytdlp["installed"] = r.returncode == 0
+        except Exception:
+            ytdlp["installed"] = False
+    return ytdlp["installed"]
+
+
+def online_view(job):
+    return {k: job[k] for k in ("id", "url", "state", "progress", "title", "duration", "error", "message")}
+
+
+def online_prune():
+    files = sorted((f for f in ONLINE_DIR.glob("*") if f.is_file()), key=lambda f: f.stat().st_mtime, reverse=True)
+    busy = {j.get("file") for j in online_jobs.values()}
+    for f in files[ONLINE_KEEP:]:
+        if str(f) not in busy:
+            f.unlink(missing_ok=True)
+
+
+def run_online(job):
+    flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+    try:
+        if not ytdlp_installed():
+            job["message"] = "installing the downloader (one time, under a minute)"
+            log("Installing yt-dlp...")
+            r = subprocess.run([sys.executable, "-m", "pip", "install", "--no-warn-script-location",
+                                "--disable-pip-version-check", "-U", "yt-dlp"], capture_output=True, text=True,
+                               timeout=600, creationflags=flags)
+            ytdlp["installed"] = None
+            if r.returncode != 0 or not ytdlp_installed():
+                tail = (r.stdout + r.stderr).strip().splitlines()
+                raise RuntimeError("could not install yt-dlp: " + (tail[-1] if tail else f"pip exit code {r.returncode}"))
+        if job["state"] == "cancelled":
+            return
+        job["state"], job["message"] = "downloading", ""
+        ONLINE_DIR.mkdir(parents=True, exist_ok=True)
+        cmd = [sys.executable, "-m", "yt_dlp", "--no-playlist", "--no-part", "--newline", "--no-colors",
+               "--encoding", "utf-8", "-f", "bestaudio[ext=m4a]/bestaudio[ext=webm]/bestaudio/best",
+               "--match-filter", f"duration <? {ONLINE_MAX_SECONDS} & !is_live",
+               "-o", str(ONLINE_DIR / (job["id"] + ".%(ext)s")), "--no-simulate", "--progress",
+               "--print", "before_dl:INFO %(duration|0)s %(title)s", "--print", "after_move:FILE %(filepath)s",
+               "--progress-template", "download:PROG %(progress._percent_str)s", job["url"]]
+        tail = deque(maxlen=10)
+        job["proc"] = subprocess.Popen(cmd, env=worker_env(), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                       stderr=subprocess.STDOUT, creationflags=flags)
+        for raw in job["proc"].stdout:
+            line = raw.decode("utf-8", "replace").strip()
+            m = re.match(r"^INFO\s+([\d.]+|NA)\s+(.*)$", line)
+            if m:
+                job["duration"] = float(m.group(1)) if m.group(1) != "NA" else 0
+                job["title"] = m.group(2)[:300]
+                continue
+            m = re.match(r"^FILE\s+(.+)$", line)
+            if m:
+                job["file"] = m.group(1)
+                continue
+            m = re.match(r"^PROG\s+([\d.]+)%", line)
+            if m:
+                job["progress"] = min(1.0, float(m.group(1)) / 100)
+                continue
+            if line:
+                tail.append(line)
+        code = job["proc"].wait()
+        if job["state"] == "cancelled":
+            return
+        if code != 0 or not job.get("file") or not Path(job["file"]).is_file():
+            why = next((l for l in reversed(tail) if re.search(r"ERROR|does not pass filter|skipping", l, re.I)),
+                       tail[-1] if tail else f"yt-dlp exit code {code}")
+            if re.search(r"does not pass filter|skipping", why, re.I):
+                why = "live streams and anything over 30 minutes are left out"
+            raise RuntimeError(re.sub(r"^ERROR:\s*", "", why)[:300])
+        job["state"], job["progress"] = "done", 1.0
+        log(f"Downloaded '{job['title']}'.")
+    except Exception as e:
+        if job["state"] != "cancelled":
+            job["state"], job["error"] = "error", str(e)
+            log(f"Online audio failed: {e}")
+    finally:
+        job["proc"] = None
+        with online_lock:
+            online_prune()
+
+
+def start_online(url):
+    job = {"id": uuid.uuid4().hex, "url": url, "state": "queued", "progress": 0.0, "title": "", "duration": 0,
+           "error": "", "message": "", "file": None, "proc": None}
+    with online_lock:
+        online_jobs[job["id"]] = job
+        for old in [k for k, j in online_jobs.items() if j["state"] in ("done", "error", "cancelled")][:-20]:
+            online_jobs.pop(old, None)
+    threading.Thread(target=run_online, args=(job,), daemon=True).start()
+    log(f"Downloading {url}")
+    return job
+
+
 def job_loop():
     while True:
         wake.wait()
@@ -536,7 +669,11 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if not self.guard():
             return
-        segs, _ = self.route()
+        segs, q = self.route()
+        if segs == ["live"]:
+            return self.send_json(200, live_separate.view(HOME))
+        if segs == ["live", "stream"]:
+            return self.live_stream(q)
         if segs == ["status"]:
             with jobs_lock:
                 active = [j.view() for j in jobs.values() if j.state in ("queued", "running")]
@@ -546,7 +683,7 @@ class Handler(BaseHTTPRequestHandler):
                 "models": [{"id": k, "label": v["label"], "stems": v["stems"], "downloaded": model_downloaded(k)}
                            for k, v in MODELS.items()],
                 "defaultModel": DEFAULT_MODEL, "jobs": active, "songCount": len(list_songs()),
-                "features": ["parts", "led", "wled-scan"],
+                "features": ["parts", "led", "wled-scan", "online", "live"],
                 "parts": {"installed": drumsep["installed"], "modelDownloaded": (DRUM_MODEL_DIR / DRUM_MODEL).is_file()},
             })
         if segs == ["wled", "scan"]:
@@ -566,13 +703,23 @@ class Handler(BaseHTTPRequestHandler):
         if segs and len(segs) == 2 and segs[0] == "jobs":
             job = jobs.get(segs[1])
             return self.send_json(200, job.view()) if job else self.fail(404, "no such job")
+        if segs and len(segs) in (2, 3) and segs[0] == "online" and ONLINE_ID_RE.match(segs[1]):
+            job = online_jobs.get(segs[1])
+            if not job:
+                return self.fail(404, "no such download")
+            if len(segs) == 2:
+                return self.send_json(200, online_view(job))
+            if segs[2] != "audio" or job["state"] != "done" or not Path(job["file"]).is_file():
+                return self.fail(404, "not downloaded")
+            path = Path(job["file"])
+            return self.send_file(path, AUDIO_TYPES.get(path.suffix.lower(), "application/octet-stream"))
         self.fail(404, "not found")
 
-    def send_file(self, path):
+    def send_file(self, path, content_type="audio/wav"):
         size = path.stat().st_size
         self.send_response(200)
         self.cors_headers()
-        self.send_header("Content-Type", "audio/wav")
+        self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(size))
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
@@ -599,6 +746,20 @@ class Handler(BaseHTTPRequestHandler):
                     except OSError:
                         pass
             return self.send_json(200, job.view())
+        if segs and len(segs) == 2 and segs[0] == "online" and ONLINE_ID_RE.match(segs[1]):
+            job = online_jobs.pop(segs[1], None)
+            if not job:
+                return self.fail(404, "no such download")
+            if job["state"] in ("queued", "downloading"):
+                job["state"] = "cancelled"
+                if job["proc"]:
+                    try:
+                        job["proc"].kill()
+                    except OSError:
+                        pass
+            if job.get("file"):
+                Path(job["file"]).unlink(missing_ok=True)
+            return self.send_json(200, {"deleted": segs[1]})
         if segs and len(segs) == 2 and segs[0] == "songs" and SONG_ID_RE.match(segs[1]):
             shutil.rmtree(SONGS_DIR / segs[1], ignore_errors=True)
             return self.send_json(200, {"deleted": segs[1]})
@@ -610,8 +771,17 @@ class Handler(BaseHTTPRequestHandler):
         segs, q = self.route()
         if segs == ["led"]:
             return self.post_led(q)
+        if segs == ["live", "install"]:
+            self.discard_body(int(self.headers.get("Content-Length") or 0))
+            return self.send_json(202, live_separate.start_install(HOME, log))
         if segs and len(segs) == 3 and segs[0] == "songs" and segs[2] == "parts" and SONG_ID_RE.match(segs[1]):
             return self.post_parts(segs[1])
+        if segs == ["online"]:
+            self.discard_body(int(self.headers.get("Content-Length") or 0))
+            url = ((q.get("url") or [""])[0] or "").strip()
+            if len(url) > 2000 or not re.match(r"^https?://\S+$", url, re.I):
+                return self.fail(400, "the link must start with http:// or https://")
+            return self.send_json(202, online_view(start_online(url)))
         if segs != ["jobs"]:
             return self.fail(404, "not found", close=True)
         key = (q.get("key") or [""])[0].lower()
@@ -666,6 +836,19 @@ class Handler(BaseHTTPRequestHandler):
         wake.set()
         log(f"Queued '{name}'.")
         self.send_json(202, job.view())
+
+    def live_stream(self, q):
+        # A browser sends a page's Origin with every WebSocket, and guard() has checked it: no other site gets in.
+        if (self.headers.get("Upgrade") or "").lower() != "websocket" or not self.headers.get("Sec-WebSocket-Key"):
+            return self.fail(426, "this is a WebSocket", close=True)
+        number = lambda key, default: int((q.get(key) or [default])[0])
+        try:
+            rate, buffer_ms, lite = number("rate", "0"), number("buffer", "100"), number("lite", "0")
+        except ValueError:
+            return self.fail(400, "bad rate, buffer or lite", close=True)
+        if not live_separate.installed(HOME):
+            return self.fail(409, "live separation is not installed yet", close=True)
+        live_separate.serve(self, HOME, rate, buffer_ms, lite, log)
 
     def post_parts(self, song_id):
         self.discard_body(int(self.headers.get("Content-Length") or 0))

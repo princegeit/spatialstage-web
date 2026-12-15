@@ -3,7 +3,7 @@
 # to. serve.bat and publish.bat run it, so the zip always matches the code.
 $ErrorActionPreference = 'Stop'
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
-$files = 'Install SpatialStage Helper.bat', 'install.ps1', 'spatialstage_helper.py', 'separate_worker.py', 'drums_worker.py', 'uninstall.ps1', 'README.txt' |
+$files = 'Install SpatialStage Helper.bat', 'install.ps1', 'spatialstage_helper.py', 'separate_worker.py', 'drums_worker.py', 'live_separate.py', 'uninstall.ps1', 'README.txt' |
     ForEach-Object { Join-Path $here $_ }
 $zip = Join-Path $here 'SpatialStage-Helper.zip'
 Compress-Archive -Path $files -DestinationPath $zip -Force

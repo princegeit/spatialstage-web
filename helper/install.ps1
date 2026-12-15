@@ -28,7 +28,7 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'   # Invoke-WebRequest is many times slower with its progress bar
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 
-$Version    = '1.1.0'
+$Version    = '1.4.1'   # the same as VERSION in spatialstage_helper.py
 $PyVersion  = '3.11.9'   # last 3.11 with Windows binaries; the combination below is tested on it
 $Torch      = '2.14.0'
 $Demucs     = '4.1.0'
@@ -82,7 +82,7 @@ Say 'Splits songs into stems on this PC for the SpatialStage web app.'
 Say "Installs into: $Root"
 
 if (-not [Environment]::Is64BitOperatingSystem) { Fail 'SpatialStage Helper needs 64-bit Windows.' }
-foreach ($f in 'spatialstage_helper.py', 'separate_worker.py', 'drums_worker.py', 'uninstall.ps1') {
+foreach ($f in 'spatialstage_helper.py', 'separate_worker.py', 'drums_worker.py', 'live_separate.py', 'uninstall.ps1') {
     if (-not (Test-Path (Join-Path $Here $f))) { Fail "$f is missing next to install.ps1 - extract the whole zip first, then run the installer from the extracted folder." }
 }
 
@@ -175,7 +175,7 @@ try {
 
     # --- the helper -----------------------------------------------------
     Step 'Installing the helper'
-    foreach ($f in 'spatialstage_helper.py', 'separate_worker.py', 'drums_worker.py', 'uninstall.ps1') {
+    foreach ($f in 'spatialstage_helper.py', 'separate_worker.py', 'drums_worker.py', 'live_separate.py', 'uninstall.ps1') {
         Copy-Item (Join-Path $Here $f) (Join-Path $Root "app\$f") -Force
     }
     $launcher = Join-Path $Root 'Start SpatialStage Helper.bat'

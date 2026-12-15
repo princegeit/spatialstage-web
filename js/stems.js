@@ -41,6 +41,13 @@
     input1: '#ffb347', input2: '#ff7ad9', input3: '#7ad7ff', input4: '#c4ff6a',
   };
 
+  // Where a row of full names would be too wide: the radar, the Perform stage.
+  const SHORT = {
+    vocals: 'VOX', drums: 'DRM', bass: 'BAS', guitar: 'GTR', piano: 'PNO', other: 'OTH',
+    kick: 'KCK', snare: 'SNR', toms: 'TOM', hihat: 'HH', ride: 'RDE', crash: 'CRS',
+    input1: 'IN1', input2: 'IN2', input3: 'IN3', input4: 'IN4',
+  };
+
   const ICONS = {
     vocals: '<rect x="9" y="3" width="6" height="10" rx="3"/><path d="M6 11a6 6 0 0 0 12 0"/><path d="M12 17v4"/><path d="M9 21h6"/>',
     drums:  '<ellipse cx="12" cy="10" rx="8" ry="3"/><path d="M4 10v5c0 1.7 3.6 3 8 3s8-1.3 8-3v-5"/><path d="M6 3.5l3.5 4M18 3.5l-3.5 4"/>',
@@ -126,7 +133,7 @@
     return { stem: best.stem, index, length: last + 1 - index };
   }
 
-  const api = { STEMS, BASE_STEMS, DRUM_PARTS, INPUT_STEMS, GEOMETRY, COLOR, ICONS, LEFTOVER, stemOfName };
+  const api = { STEMS, BASE_STEMS, DRUM_PARTS, INPUT_STEMS, GEOMETRY, COLOR, SHORT, ICONS, LEFTOVER, stemOfName };
   if (typeof window !== 'undefined') window.SSStems = api;
   if (typeof module !== 'undefined') module.exports = api;   // for the Node tests
 })();

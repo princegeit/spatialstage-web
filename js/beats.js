@@ -23,7 +23,7 @@
 //                   under it, minus a penalty for the gap to the previous beat
 //                   differing from the period - so it lands on onsets but
 //                   keeps time through gaps.
-(function () {
+(function ssBeats() {
 'use strict';
 
 const FPS = 100;            // onset envelope frames per second
@@ -160,8 +160,9 @@ function prepare(env) {
 }
 
 // { bpm, confidence } for a prepared envelope; bpm 0 if there is nothing to
-// measure (silence, or a signal too short for one beat period).
-function estimateTempo(o, fps = FPS) {
+// measure (silence, or a signal too short for one beat period). `keep`: a
+// tempo found a moment ago (livemotion.js), preferred while it fits nearly as well.
+function estimateTempo(o, fps = FPS, keep = 0) {
   const n = o.length;
   const lagMin = Math.floor(fps * 60 / BPM_MAX), lagMax = Math.ceil(fps * 60 / BPM_MIN);
   if (n < 4 * lagMax + 10) return { bpm: 0, confidence: 0 };
@@ -197,7 +198,8 @@ function estimateTempo(o, fps = FPS) {
   let best = -1, bestScore = -Infinity, sum = 0, count = 0;
   for (let lag = lagMin; lag <= lagMax; lag++) {
     const bpm = fps * 60 / lag;
-    const prior = Math.exp(-0.5 * Math.pow(Math.log2(bpm / 125) / 1.3, 2));
+    const prior = Math.exp(-0.5 * Math.pow(Math.log2(bpm / 125) / 1.3, 2)) *
+      (keep ? 1 + 0.35 * Math.exp(-0.5 * Math.pow(Math.log2(bpm / keep) / 0.04, 2)) : 1);
     const s = (ac[lag] + 0.5 * ac[2 * lag] + 0.25 * ac[4 * lag]) * prior;
     score[lag] = s;
     sum += s; count++;
@@ -228,13 +230,14 @@ function trackBeats(o, bpm, fps = FPS) {
   const cum = new Float64Array(n), back = new Int32Array(n).fill(-1);
   const lo = Math.max(1, Math.round(T / 2)), hi = Math.round(2 * T);
   const ALPHA = 100;
+  const cost = new Float64Array(hi + 1);    // what a gap away from the period costs
+  for (let gap = lo; gap <= hi; gap++) cost[gap] = ALPHA * Math.log(gap / T) * Math.log(gap / T);
   for (let t = 0; t < n; t++) {
     let best = 0, bestIdx = -1;      // a chain may always start fresh (best <= 0)
     for (let gap = lo; gap <= hi; gap++) {
       const p = t - gap;
       if (p < 0) break;
-      const l = Math.log(gap / T);
-      const s = cum[p] - ALPHA * l * l;
+      const s = cum[p] - cost[gap];
       if (s > best) { best = s; bestIdx = p; }
     }
     cum[t] = o[t] + best;
@@ -358,7 +361,8 @@ function describeSong(onsets, names) {
 }
 
 const api = { FPS, FFT_SIZE, OnsetEnvelope, prepare, estimateTempo, trackBeats, pickPeaks, analyse, mean, describeSong };
-if (typeof window !== 'undefined') window.SSBeats = api;
+api.code = () => '(' + ssBeats + ')();';        // this file as text, for a worker (live.js)
 if (typeof module !== 'undefined') module.exports = api;
+else (typeof self !== 'undefined' ? self : window).SSBeats = api;
 })();
 

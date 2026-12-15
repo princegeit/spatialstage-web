@@ -29,9 +29,18 @@
   const ITD_S = 0.0003;
   const RAMP_TAU = 0.012;   // setTargetAtTime time constant; ~40 ms to settle, no clicks at 40 Hz updates
   const BRANCH_GAIN = 0.5;  // stereo build's per-branch gain, matches level with the mono build
+  const HALL_DRY = new Set(['bass', 'kick']);   // what stays out of the hall (setRoom) and the ambience (setAmbience)
+  // Ambience to rears (setAmbience): the rig's spatial/ambience numbers (pd/spatial/generate_effects.py AMB_*).
+  const AMB_HIP = 120, AMB_LOP = 7000, AMB_S = [0.012, 0.017], AMB_GAIN = 0.7071;
   const ENV_FRAME = 2048, ENV_HOP = 512, ENV_POINTS = 1000; // precompute_fft_envelope.py
   const SPEAKERS = [-45, 45, -135, 135];   // quad_pan.pd: FL, FR, RL, RR
   const SYSTEM_AUDIO = '__system__';        // setLive deviceId for "what the screen or a tab is playing"
+  const TAB_AUDIO = '__tab__';              // setLive deviceId for one browser tab (a video), its own sound muted
+  const isShared = (id) => id === SYSTEM_AUDIO || id === TAB_AUDIO;
+  // Live separate (js/live.js) plays four stems. While it does, a drum part used as a motion's source stands for
+  // the drums, guitar and piano for Other (the rig: SEP_STANDS_IN in bridge/server.js).
+  const SEP_STEMS = ['vocals', 'drums', 'bass', 'other'];
+  const STANDS_IN = { guitar: 'other', piano: 'other', kick: 'drums', snare: 'drums', toms: 'drums', hihat: 'drums', ride: 'drums', crash: 'drums' };
 
   const wrap180 = (d) => ((d + 180) % 360 + 360) % 360 - 180;
   const quadGain = (angle, speaker) => Math.cos(Math.min(Math.abs(wrap180(angle - speaker)), 90) * Math.PI / 180);
@@ -50,8 +59,11 @@
       this.subLevel = 0.5;                 // 5.1 sub: every stem below 120 Hz, this loud (the rig's 39)
       this.volume = {}; this.muted = {}; this.solo = new Set();
       for (const s of stems) { this.volume[s] = 1; this.muted[s] = false; }
+      this.fade = null;                    // { at, ms, from: { stem: gain } } while a setup fades in (setLevels)
+      this.room = 0; this.hall = null;     // 0..1 and its nodes, built when it is first used (setRoom)
       this.masterVolume = 0.4;
       this.leak = 0;                       // 0..1: how much of every stem also reaches every speaker equally
+      this.ambience = 0; this.amb = null;  // 0..1: the mix's side to the rear pair, and its nodes (setAmbience)
       this.song = null;                    // { name, buffers: {stem: AudioBuffer}, duration, envelopes: {stem: Float32Array} }
       this.sources = null;
       this.playing = false;
@@ -61,6 +73,7 @@
       this.recorder = null;
       this.live = {};                      // stem -> { deviceId, pair, gain } of a live input in use
       this.inputs = new Map();             // deviceId -> { stream, source, splitter, channels }
+      this.sep = null;                     // the running live separation: { unit, deviceId, pair, stem, merger } (separate)
       this.azimuth = {};
       for (const s of stems) this.azimuth[s] = geometry[s].azimuth;
       this.fxWanted = {};                  // stem -> { type, mix } (setEffect before the audio starts)
@@ -222,6 +235,10 @@
       n.mlev = ctx.createGain(); n.mlev.channelCount = 1; n.mlev.channelCountMode = 'explicit';
       n.mlev.gain.value = BRANCH_GAIN;
       n.leakIn.connect(n.mlev); n.mlev.connect(this.subSum);
+      // The stem at its level, both channels, for the hall (setRoom).
+      n.hallSend = ctx.createGain(); n.hallSend.channelCount = 2; n.hallSend.channelCountMode = 'explicit';
+      n.hallSend.gain.value = BRANCH_GAIN;
+      if (!HALL_DRY.has(stem)) n.full.connect(n.hallSend);
       n.cen = ctx.createGain(); n.cen.gain.value = 0;
       n.mlev.connect(n.cen); n.cen.connect(this.cmaster);
       const merger = ctx.createChannelMerger(2);
@@ -487,6 +504,132 @@
       return buf;
     }
 
+    /* ---------------- the hall (the Perform screen's Room; the rig's address 260, spatial/room) ---------------- */
+
+    // 0..1: a hall around every stem but bass and kick, at their own levels and under master volume, the same
+    // in every output mode: it has no direction of its own. The level is on the way in, so the hall dies away
+    // by itself when it is turned down; eight seconds later it is cut off and costs nothing.
+    setRoom(v) {
+      v = Math.max(0, Math.min(1, Number(v) || 0));
+      if (!this.ctx || v === this.room) return;
+      this.room = v;
+      const h = this.prepareRoom();
+      h.in.gain.setTargetAtTime(v * v, this.ctx.currentTime, 0.03);
+      clearTimeout(h.timer); h.timer = 0;
+      if (v > 0) this._hallFeed(true); else h.timer = setTimeout(() => this._hallFeed(false), 8000);
+    }
+    _hallFeed(on) {
+      if (this.hall.fed === on) return;
+      this.hall.fed = on;
+      for (const s of this.stems) { const n = this.nodes[s].hallSend; if (on) n.connect(this.hall.in); else n.disconnect(this.hall.in); }
+    }
+    // Its nodes (about 40 ms of work the first time: the Perform screen asks for them when it opens).
+    prepareRoom() {
+      if (this.hall || !this.ctx) return this.hall;
+      const ctx = this.ctx, h = { in: ctx.createGain(), fed: false, timer: 0, rears: null };
+      h.in.gain.value = 0; h.in.channelCount = 2; h.in.channelCountMode = 'explicit';
+      const conv = this._hallConvolver();
+      h.in.connect(conv);
+      conv.connect(this.master);
+      h.quad = ctx.createChannelMerger(4); h.quad.connect(this.qmaster);
+      h.pair = (from, k) => {                // a pair of speakers, 3 dB down: the four together are as loud as the two ears
+        const g = ctx.createGain(), split = ctx.createChannelSplitter(2); g.gain.value = Math.SQRT1_2;
+        from.connect(g); g.connect(split); split.connect(h.quad, 0, k); split.connect(h.quad, 1, k + 1);
+      };
+      h.pair(conv, 0);
+      this.hall = h;
+      if (this.quad) this._hallRears();
+      return h;
+    }
+    _hallRears() {                           // only speakers need them
+      const h = this.hall;
+      if (!h || h.rears) return;
+      h.rears = this._hallConvolver();
+      h.in.connect(h.rears); h.pair(h.rears, 2);
+    }
+    // Four different reverbs of 3.2 s (2.6 s at the top): left -> both ears, right -> both ears. Noise dying
+    // away, through the rig's filters: two 160 Hz high-passes and a 5.5 kHz low-pass, 6 dB an octave each. Its
+    // loudness is the rig's as well: about as loud as the stems themselves at full.
+    _hallConvolver() {
+      const sr = this.ctx.sampleRate, len = Math.round(sr * 3.3), pre = Math.round(sr * 0.012);
+      const buf = this.ctx.createBuffer(4, len, sr);
+      const pole = (hz) => 1 - Math.exp(-2 * Math.PI * hz / sr), kSplit = pole(2500), kHi = pole(160), kLo = pole(5500);
+      const dLow = Math.exp(-6.91 / (3.2 * sr)), dTop = Math.exp(-6.91 / (2.6 * sr));
+      for (let c = 0; c < 4; c++) {
+        const d = buf.getChannelData(c);
+        let aLow = 1, aTop = 1, split = 0, h1 = 0, h2 = 0, lo = 0, sum = 0;
+        for (let i = pre; i < len; i++) {
+          const x = Math.random() * 2 - 1, up = Math.min(1, (i - pre) / (0.015 * sr) + 0.25);
+          split += kSplit * (x - split);
+          let y = up * (split * aLow + (x - split) * aTop);
+          aLow *= dLow; aTop *= dTop;
+          h1 += kHi * (y - h1); y -= h1;
+          h2 += kHi * (y - h2); y -= h2;
+          lo += kLo * (y - lo);
+          d[i] = lo; sum += lo * lo;
+        }
+        const g = Math.sqrt(0.457 / sum);      // as loud as the rig's, within 1 dB in every band from 160 Hz to 5 kHz
+        for (let i = pre; i < len; i++) d[i] *= g;
+      }
+      const conv = this.ctx.createConvolver();
+      conv.normalize = false;
+      conv.buffer = buf;
+      return conv;
+    }
+
+    /* ---------------- ambience to rears (the Output panel; the rig's address 261, spatial/ambience) ---------------- */
+
+    // 0..1: the side of the mix - (L - R) of every stem but bass and kick, at its level - to the rear pair
+    // alone, in quad and 5.1. The room and reverb a stereo recording keeps there end up around the listener,
+    // whatever motion does; a sound in the middle never reaches the rears. Two one-pole 120 Hz high-passes
+    // and a 7 kHz low-pass with the rig's hip~ / lop~ coefficients, then 12 ms to the rear left and 17 ms,
+    // inverted, to the rear right. Built when first used; unfed 200 ms after 0 or headphones.
+    setAmbience(v) {
+      this.ambience = Math.max(0, Math.min(1, Number(v) || 0));
+      if (this.ctx) this._applyAmbience();
+    }
+    _applyAmbience() {
+      const on = this.ambience > 0 && this.quad;
+      if (!on && !this.amb) return;
+      const a = this.amb || this._buildAmbience();
+      a.level.gain.setTargetAtTime(on ? this.ambience * AMB_GAIN : 0, this.ctx.currentTime, 0.007);
+      clearTimeout(a.timer); a.timer = 0;
+      if (on) this._ambFeed(true); else a.timer = setTimeout(() => this._ambFeed(false), 200);
+    }
+    _ambFeed(on) {
+      const a = this.amb;
+      if (a.fed === on) return;
+      a.fed = on;
+      for (const s of this.stems) {
+        if (HALL_DRY.has(s)) continue;
+        const n = this.nodes[s].hallSend;
+        if (on) n.connect(a.in); else n.disconnect(a.in);
+      }
+    }
+    _buildAmbience() {
+      const ctx = this.ctx, sr = ctx.sampleRate, a = { fed: false, timer: 0 };
+      a.in = ctx.createGain(); a.in.channelCount = 2; a.in.channelCountMode = 'explicit';
+      const split = ctx.createChannelSplitter(2), minus = ctx.createGain();
+      minus.gain.value = -1;
+      a.level = ctx.createGain(); a.level.gain.value = 0;
+      a.level.channelCount = 1; a.level.channelCountMode = 'explicit';
+      a.in.connect(split); split.connect(a.level, 0); split.connect(minus, 1); minus.connect(a.level);
+      const hc = Math.min(1, Math.max(0, 1 - AMB_HIP * 2 * 3.14159 / sr)), norm = 0.5 * (1 + hc);
+      const lc = Math.min(1, Math.max(0, AMB_LOP * 2 * 3.14159 / sr));
+      const hip = () => ctx.createIIRFilter([norm, -norm], [1, -hc]);
+      const chain = [hip(), hip(), ctx.createIIRFilter([lc], [1, -(1 - lc)])];
+      let last = a.level;
+      for (const f of chain) { last.connect(f); last = f; }
+      const out = ctx.createChannelMerger(4);
+      AMB_S.forEach((s, k) => {
+        const d = ctx.createDelay(0.05); d.delayTime.value = s;
+        const g = ctx.createGain(); g.gain.value = k ? -1 : 1;
+        last.connect(d); d.connect(g); g.connect(out, 0, 2 + k);
+      });
+      out.connect(this.qmaster);
+      return (this.amb = a);
+    }
+
     setPanMode(mode) {
       this.panMode = mode;
       if (!this.ctx) return;
@@ -544,6 +687,8 @@
         try { dest.channelCount = need; } catch (e) { this.output = before; this.quad = before !== 'stereo'; return false; }
       }
       for (const s of this.stems) { this._applyCentre(s, false); if (this.quad) this._applyQuad(s, this.azimuth[s], false); }
+      if (this.quad) this._hallRears();
+      this._applyAmbience();
       const t = this.ctx.currentTime, q = this.quad ? 1 : 0, f = mode === '5.1' ? 1 : 0;
       const ramp = (n, v) => n.gain.setTargetAtTime(v, t, 0.007);
       this.stereoGate.forEach((n) => ramp(n, 1 - q));
@@ -623,11 +768,22 @@
       if (n.band && !immediate) this._applyRest(stem, false);
     }
 
+    // Can this stem be making a sound right now: the song, an external input, its online audio, Live separate.
+    // instrument(stem), given by the page: is the synthesiser on it sounding (synthweb.js).
+    sounding(stem) { return this.playing || !!this.live[stem] || this.sepFeeds(stem) || (this.onlinePlaying(stem) && !this.sepTakes(stem)) || (!!this.instrument && this.instrument(stem)); }
+
     // RMS of the newest 512 samples of the stem's own (pre-fader) mono mix,
-    // as env~ reports it: dB with 100 = full scale, 0 for silence.
+    // as env~ reports it: dB with 100 = full scale, 0 for silence. Read once
+    // a motion tick however many ask.
     envDb(stem) {
       const n = this.nodes[stem];
-      if (!n || !(this.playing || this.live[stem])) return 0;
+      if (!n || !this.sounding(stem)) return 0;
+      const now = performance.now();
+      if (now - n.envAt < 10) return n.env;
+      n.envAt = now;
+      return (n.env = this._readEnv(n));
+    }
+    _readEnv(n) {
       if (!this._meterBuf) this._meterBuf = new Float32Array(n.analyser.fftSize);
       n.analyser.getFloatTimeDomainData(this._meterBuf);
       // The analyser window is oldest-first; the newest 512 samples are the tail.
@@ -642,7 +798,7 @@
     // (stopped, nothing live).
     featuresOf(stem) {
       const n = this.nodes[stem];
-      if (!n || !(this.playing || this.live[stem])) return null;
+      if (!n || !this.sounding(stem)) return null;
       if (!this._featBuf) this._featBuf = new Float32Array(2048);
       const b = this._featBuf;
       const db = (an) => {
@@ -668,22 +824,44 @@
     // 0..1 meter value for the UI: envDb on a -60..0 dB scale, times the
     // stem's fader and mute.
     levelOf(stem) {
-      if (!this.nodes[stem] || !this.playing) return 0;
       const v = (this.envDb(stem) - 40) / 60;
       return Math.max(0, Math.min(1, v)) * (this.silent(stem) ? 0 : this.volume[stem]);
     }
 
-    setVolume(stem, v) { this.volume[stem] = v; if (this.ctx) this._applyLevel(stem, false); }
-    setMuted(stem, m) { this.muted[stem] = !!m; if (this.ctx) this._applyLevel(stem, false); }
+    setVolume(stem, v) { this.volume[stem] = v; this._unfade(stem); if (this.ctx) this._applyLevel(stem, false); }
+    setMuted(stem, m) { this.muted[stem] = !!m; this._unfade(stem); if (this.ctx) this._applyLevel(stem, false); }
     // Muted, or something else is soloed and this stem is not.
     silent(stem) { return !!this.muted[stem] || (this.solo.size > 0 && !this.solo.has(stem)); }
     setSolo(stems) {
       this.solo = new Set(stems);
+      this.fade = null;
       if (this.ctx) for (const s in this.nodes) if (this.nodes[s]) this._applyLevel(s, false);
     }
+    // Every stem's fader and mute at once, as a setup has them ({ stem: { volume, muted } }), over this many
+    // seconds from what is heard now. A stem whose fader, mute or solo is touched meanwhile is out of the
+    // fade. (The rig: fadeGains in bridge/server.js.)
+    setLevels(stems, seconds) {
+      const from = {};
+      for (const s of this.stems) from[s] = this._gainNow(s);
+      for (const s in stems) { this.volume[s] = stems[s].volume; this.muted[s] = !!stems[s].muted; }
+      this.fade = seconds > 0.03 ? { at: performance.now(), ms: seconds * 1000, from } : null;
+      if (this.ctx) for (const s of this.stems) this._applyLevel(s, false);
+    }
+    _unfade(stem) { if (this.fade) delete this.fade.from[stem]; }
+    _gain(stem) { return this.silent(stem) ? 0 : this.volume[stem]; }
+    _gainNow(stem) {
+      const to = this._gain(stem), from = this.fade ? this.fade.from[stem] : undefined;
+      return from === undefined ? to : from + (to - from) * Math.min(1, (performance.now() - this.fade.at) / this.fade.ms);
+    }
+    fadeTick() {                             // motion.js, every tick
+      if (!this.fade || !this.ctx) return;
+      const over = performance.now() - this.fade.at >= this.fade.ms, from = this.fade.from;
+      if (over) this.fade = null;
+      for (const s in from) if (from[s] !== this._gain(s)) this._applyLevel(s, false);
+    }
     _applyLevel(stem, immediate) {
-      const g = BRANCH_GAIN * (this.silent(stem) ? 0 : this.volume[stem]);
-      for (const p of [this.nodes[stem].out.gain, this.nodes[stem].qout.gain, this.nodes[stem].mlev.gain]) {
+      const g = BRANCH_GAIN * this._gainNow(stem), n = this.nodes[stem];
+      for (const p of [n.out.gain, n.qout.gain, n.mlev.gain, n.hallSend.gain]) {
         if (immediate) p.value = g; else p.setTargetAtTime(g, this.ctx.currentTime, 0.02);
       }
     }
@@ -848,62 +1026,208 @@
     // 1-2 ... 7-8 (a mono device feeds both sides). Echo cancellation, noise suppression and automatic
     // gain are off: they are made for calls and would mangle music. Needs a tap/click (permission).
     // Resolves with { channels } of the device, or throws (permission refused, no such device).
-    async setLive(stem, { deviceId = '', pair = 0, gain = 1 } = {}) {
+    // fresh: ask the browser again even if that device is already open (pick another tab); the one before goes on
+    // until there is a new one.
+    async setLive(stem, { deviceId = '', pair = 0, gain = 1, fresh = false } = {}) {
       await this.ensure();
       const n = this.nodes[stem];
       if (!n) throw new Error('no such stem: ' + stem);
+      const input = pair ? await this._openInput(deviceId, fresh) : null;      // first: if this fails, nothing has changed
       const old = this.live[stem];
-      if (old && old.merger) { try { old.merger.disconnect(); } catch (e) {} }
-      if (!pair) {
+      if (old) old.merger.disconnect();
+      if (!input) {
         n.liveGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.01);
         delete this.live[stem];
         this._releaseInput(old && old.deviceId);
         this._changed();
         return { channels: 0 };
       }
-      const input = await this._openInput(deviceId);
-      const merger = this.ctx.createChannelMerger(2);
-      const left = 2 * (pair - 1), right = left + 1;
-      const have = input.channels;
+      const merger = this._pairOf(input, pair);
+      merger.connect(n.liveGain);
+      this.live[stem] = { deviceId, pair, gain, merger };
+      this._applyLiveGain(stem);
+      if (old && old.deviceId !== deviceId) this._releaseInput(old.deviceId);
+      this._changed();
+      return { channels: input.channels };
+    }
+    // One channel pair of an open input, as a stereo node.
+    _pairOf(input, pair) {
+      const merger = this.ctx.createChannelMerger(2), left = 2 * (pair - 1), right = left + 1, have = input.channels;
       const l = left < have ? left : 0;                     // a pair the device does not have: its first channel
       const r = right < have ? right : (left < have ? left : 0);   // a mono device (or odd count) feeds both sides
       input.splitter.connect(merger, l, 0);
       input.splitter.connect(merger, r, 1);
-      merger.connect(n.liveGain);
-      n.liveGain.gain.setTargetAtTime(Math.max(0, Math.min(2, gain)), this.ctx.currentTime, 0.01);
-      this.live[stem] = { deviceId, pair, gain, merger };
-      if (old && old.deviceId !== deviceId) this._releaseInput(old.deviceId);
-      this._changed();
-      return { channels: have };
+      return merger;
+    }
+    // A stem that plays the very input the separator is taking would be heard twice: it is quiet meanwhile.
+    _applyLiveGain(stem) {
+      const l = this.live[stem], taken = this.sep && this.sep.deviceId === l.deviceId && this.sep.pair === l.pair;
+      this.nodes[stem].liveGain.gain.setTargetAtTime(taken ? 0 : Math.max(0, Math.min(2, l.gain)), this.ctx.currentTime, 0.01);
     }
 
     get systemAudioId() { return SYSTEM_AUDIO; }
+    get tabAudioId() { return TAB_AUDIO; }
+
+    // Online audio (an input stem's link, downloaded by the helper - the rig's 220+i / 240+i): the
+    // file's bytes are decoded here and played into the stem on top of whatever else it has, on its own
+    // Play / Stop, not the song's transport. Loop starts it again at the end.
+    async setOnlineAudio(stem, bytes) {
+      await this.ensure();
+      const n = this.nodes[stem];
+      if (!n) throw new Error('no such stem: ' + stem);
+      const buffer = await this.ctx.decodeAudioData(bytes);
+      const o = this._online(stem);
+      this.playOnline(stem, false);
+      o.buffer = buffer;
+      return { duration: buffer.duration };
+    }
+    _online(stem) {
+      if (!this.online) this.online = {};
+      let o = this.online[stem];
+      if (!o) {
+        const g = this.ctx.createGain(); g.gain.value = 1;
+        g.connect(this.sepTakes(stem) ? this.sep.unit.input : this.nodes[stem].input);
+        o = this.online[stem] = { buffer: null, src: null, gain: g, loop: true, level: 1, onended: null };
+      }
+      return o;
+    }
+    hasOnline(stem) { return !!(this.online && this.online[stem] && this.online[stem].buffer); }
+    onlinePlaying(stem) { return !!(this.online && this.online[stem] && this.online[stem].src); }
+    playOnline(stem, on) {
+      const o = this.online && this.online[stem];
+      if (!o) return;
+      if (o.src) { o.src.onended = null; try { o.src.stop(); } catch (e) {} o.src.disconnect(); o.src = null; }
+      if (on && o.buffer) {
+        const src = this.ctx.createBufferSource();
+        src.buffer = o.buffer; src.loop = o.loop;
+        src.connect(o.gain);
+        src.onended = () => { if (o.src === src) { o.src = null; this._changed(); if (o.onended) o.onended(); } };
+        src.start();
+        o.src = src;
+      }
+      this._changed();
+    }
+    setOnlineLoop(stem, loop) {
+      const o = this._online(stem);
+      o.loop = !!loop;
+      if (o.src) o.src.loop = o.loop;
+    }
+    setOnlineGain(stem, gain) {
+      const o = this._online(stem);
+      o.level = Math.max(0, Math.min(2, gain));
+      o.gain.gain.setTargetAtTime(o.level, this.ctx.currentTime, 0.01);
+    }
+    clearOnline(stem) {
+      const o = this.online && this.online[stem];
+      if (!o) return;
+      this.playOnline(stem, false);
+      o.buffer = null;
+    }
 
     setLiveGain(stem, gain) {
       const l = this.live[stem];
       if (!l) return;
       l.gain = gain;
-      this.nodes[stem].liveGain.gain.setTargetAtTime(Math.max(0, Math.min(2, gain)), this.ctx.currentTime, 0.01);
+      this._applyLiveGain(stem);
     }
 
-    async _openInput(deviceId) {
-      let e = this.inputs.get(deviceId);
-      if (e && e.stream.getAudioTracks().some((t) => t.readyState === 'live')) return e;
+    /* ---------------- live separation (js/live.js; the rig's livesep~) ---------------- */
+
+    // One source split into vocals, drums, bass and other while it plays, by the helper on this PC. The four join
+    // whatever else those stems play, so their motion, effects, levels and LEDs apply as ever. The source is a
+    // sound input or a browser tab ({ deviceId, pair }), or an input stem's online audio ({ stem }), which is then
+    // heard only separated. Call it again to change the source while it runs. fresh: as setLive. Needs a tap/click;
+    // throws when the source cannot be opened.
+    async separate({ deviceId = null, pair = 1, stem = null, gain = 1, lite = false, insist = false, fresh = false, url, onStatus }) {
+      await this.ensure();
+      const input = deviceId === null ? null : await this._openInput(deviceId, fresh);
+      if (!this.sep) {
+        const unit = new SSLiveSeparator(this.ctx, { url, lite, insist, onStatus });
+        try { await unit.start(); } catch (e) { unit.stop(); if (input) this._releaseInput(deviceId); throw e; }
+        SEP_STEMS.forEach((s, i) => unit.node.connect(this.nodes[s].input, i));
+        this.sep = { unit, deviceId: null, pair: 0, stem: null, merger: null };
+      }
+      const sep = this.sep, before = sep.deviceId, had = sep.stem;
+      if (sep.merger) sep.merger.disconnect();
+      Object.assign(sep, { deviceId, pair, stem, merger: input ? this._pairOf(input, pair) : null });
+      if (sep.merger) sep.merger.connect(sep.unit.input);
+      if (had && had !== stem) this._routeOnline(had);
+      if (stem) { this._online(stem); this._routeOnline(stem); }
+      if (before !== null && before !== deviceId) this._releaseInput(before);
+      for (const s in this.live) this._applyLiveGain(s);
+      this.setSepGain(gain);
+      this._changed();
+    }
+    separateOff() {
+      const sep = this.sep;
+      if (!sep) return;
+      this.sep = null;
+      sep.unit.stop();
+      if (sep.merger) sep.merger.disconnect();
+      if (sep.stem) this._routeOnline(sep.stem);
+      if (sep.deviceId !== null) this._releaseInput(sep.deviceId);
+      for (const s in this.live) this._applyLiveGain(s);
+      this._changed();
+    }
+    // How loud the source goes into it (a link has its own level).
+    setSepGain(gain) { if (this.sep) this.sep.unit.input.gain.setTargetAtTime(this.sep.stem ? 1 : Math.max(0, Math.min(2, gain)), this.ctx.currentTime, 0.01); }
+    setSepLite(lite) { if (this.sep) this.sep.unit.setLite(lite); }
+    sepFeeds(stem) { return !!this.sep && SEP_STEMS.includes(stem); }
+    sepTakes(stem) { return !!this.sep && this.sep.stem === stem; }
+    _routeOnline(stem) {
+      const o = this._online(stem);
+      o.gain.disconnect();
+      o.gain.connect(this.sepTakes(stem) ? this.sep.unit.input : this.nodes[stem].input);
+    }
+    // Whatever plays an input goes over to the newly opened one.
+    _replaceInput(deviceId, was, input) {
+      const over = (x, to) => { x.merger.disconnect(); x.merger = this._pairOf(input, x.pair); x.merger.connect(to); };
+      for (const s in this.live) if (this.live[s].deviceId === deviceId) over(this.live[s], this.nodes[s].liveGain);
+      if (this.sep && this.sep.deviceId === deviceId) over(this.sep, this.sep.unit.input);
+      try { was.source.disconnect(); } catch (err) {}
+      was.stream.getTracks().forEach((t) => t.stop());
+    }
+
+    // What the motion modes listen to while it runs (motion.js). A song that plays at the same time goes first,
+    // with its own analysis.
+    sepLeads() { return !!this.sep && !this.playing; }
+    // The stem a motion really hears when its source is number i.
+    heardSource(i) {
+      const name = this.stems[i];
+      return this.sepLeads() && STANDS_IN[name] && !this.live[name] ? STANDS_IN[name] : name;
+    }
+    // The running analysis (livemotion.js) that knows this stem, or 'mix'; null: the song's own has to do.
+    liveMotion(name) {
+      if (!this.sepLeads() || !(name === 'mix' || SEP_STEMS.includes(name))) return null;
+      const m = this.sep.unit.motion;
+      return m.fresh(this.ctx.currentTime) ? m : null;
+    }
+
+    async _openInput(deviceId, fresh) {
+      const was = this.inputs.get(deviceId);
+      if (was && !fresh && was.stream.getAudioTracks().some((t) => t.readyState === 'live')) return was;
       if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) throw new Error('this browser cannot open audio inputs here (it needs https:// or localhost)');
 
       const audio = { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: { ideal: 8 } };
-      if (deviceId && deviceId !== SYSTEM_AUDIO) audio.deviceId = { exact: deviceId };
+      if (deviceId && !isShared(deviceId)) audio.deviceId = { exact: deviceId };
       let stream;
-      if (deviceId === SYSTEM_AUDIO) {
+      if (isShared(deviceId)) {
         // Whatever a screen or a browser tab is playing (Ableton, a media player, another page): the
         // browser's own "share" picker, audio only is kept. Chrome and Edge: tick "Share system audio" (entire
-        // screen) or "Share tab audio".
+        // screen) or "Share tab audio". TAB_AUDIO opens the picker on the tabs and mutes the tab's own
+        // output while it is shared (suppressLocalAudioPlayback), so the video is heard only through the stem.
         if (!navigator.mediaDevices.getDisplayMedia) throw new Error('this browser cannot capture system or tab audio');
-        stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
+        const tab = deviceId === TAB_AUDIO;
+        const opts = { video: tab ? { displaySurface: 'browser' } : true,
+          audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } };
+        if (tab) Object.assign(opts, { preferCurrentTab: false, selfBrowserSurface: 'exclude', systemAudio: 'exclude', surfaceSwitching: 'include', monitorTypeSurfaces: 'exclude' });
+        if (tab) opts.audio.suppressLocalAudioPlayback = true;
+        stream = await navigator.mediaDevices.getDisplayMedia(opts);
         stream.getVideoTracks().forEach((t) => t.stop());
         if (!stream.getAudioTracks().length) {
           stream.getTracks().forEach((t) => t.stop());
-          throw new Error('no audio was shared - pick a screen with "Share system audio", or a tab with "Share tab audio"');
+          throw new Error(tab ? 'no audio was shared - pick the tab with the video and leave "Also share tab audio" ticked'
+                              : 'no audio was shared - pick a screen with "Share system audio", or a tab with "Share tab audio"');
         }
       } else {
         stream = await navigator.mediaDevices.getUserMedia({ audio });
@@ -913,14 +1237,42 @@
       const source = this.ctx.createMediaStreamSource(stream);
       const splitter = this.ctx.createChannelSplitter(Math.max(2, Math.min(32, channels)));
       source.connect(splitter);
-      e = { stream, source, splitter, channels };
+      const e = { stream, source, splitter, channels };
       this.inputs.set(deviceId, e);
+      if (was) this._replaceInput(deviceId, was, e);
+      // Sharing stopped from the browser's own bar, the tab closed, a device unplugged: the stems that
+      // used it go quiet and the page is told (onInputEnded).
+      if (track) track.addEventListener('ended', () => { if (this.inputs.get(deviceId) === e) this._inputEnded(deviceId); });
       return e;
     }
 
-    // Close a device once no stem uses it any more.
+    _inputEnded(deviceId) {
+      const stems = Object.keys(this.live).filter((s) => this.live[s].deviceId === deviceId), sep = !!this.sep && this.sep.deviceId === deviceId;
+      if (sep) this.separateOff();
+      this._closeInput(deviceId);
+      this._changed();
+      if (this.onInputEnded) this.onInputEnded(deviceId, stems, sep);
+    }
+
+    // Close a device whatever uses it; its stems go quiet.
+    _closeInput(deviceId) {
+      for (const s of Object.keys(this.live)) {
+        const l = this.live[s];
+        if (l.deviceId !== deviceId) continue;
+        try { l.merger.disconnect(); } catch (err) {}
+        this.nodes[s].liveGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.01);
+        delete this.live[s];
+      }
+      const e = this.inputs.get(deviceId);
+      if (!e) return;
+      this.inputs.delete(deviceId);
+      try { e.source.disconnect(); } catch (err) {}
+      e.stream.getTracks().forEach((t) => t.stop());
+    }
+
+    // Close a device once no stem uses it any more, nor the separator.
     _releaseInput(deviceId) {
-      if (deviceId === undefined || deviceId === null) return;
+      if (deviceId === undefined || deviceId === null || (this.sep && this.sep.deviceId === deviceId)) return;
       if (Object.values(this.live).some((l) => l.deviceId === deviceId)) return;
       const e = this.inputs.get(deviceId);
       if (!e) return;
@@ -1088,5 +1440,6 @@
     return out;
   }
 
+  Engine.SEP_STEMS = SEP_STEMS;
   window.SSEngine = Engine;
 })();

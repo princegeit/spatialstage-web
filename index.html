@@ -11,6 +11,7 @@
   [hidden] { display: none !important; }
   * { box-sizing: border-box; -webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent; }
   body { font-family: -apple-system, Segoe UI, sans-serif; background: #111; color: #eee; margin: 0; padding: 14px; }
+  button, input, select, textarea { font-family: inherit; }      /* browsers give controls a font of their own */
 
   /* Three columns on a desktop as sketched, collapsing to one on a phone.
      The radar column is ordered first when stacked - it is the thing worth
@@ -81,7 +82,7 @@
   /* A stem card opens its spatial menu; the open one is outlined. */
   .stem-card { cursor: pointer; }
   .stem-card.sel { border-color: currentColor; }
-  .spatial-btn.on { background: rgba(199,125,255,0.18); border-color: #c77dff; color: #c77dff; }
+  .spatial-btn.on { background: rgba(199,125,255,0.18); border-color: #c77dff; color: #d39bff; }
   .stem-card.muted { opacity: 0.55; }
 
   /* --- spatial (pd/spatial) advanced panel: one shared panel for whichever
@@ -95,13 +96,17 @@
                width: 30px; height: 28px; font-size: 1.05rem; line-height: 1; cursor: pointer; flex: none; }
   .close-btn:hover { color: #eee; background: rgba(255,255,255,0.12); }
   .seg-row { display: flex; gap: 6px; margin-bottom: 10px; flex-wrap: wrap; }
-  .seg-btn { flex: 1; min-width: 64px; background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.14); color: #999;
+  .seg-btn { flex: 1 1 64px; min-width: min-content; background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.14); color: #999;
              border-radius: 7px; font-size: 0.62rem; font-weight: 700; padding: 7px 4px; cursor: pointer; text-transform: uppercase; }
   .seg-btn.active { background: rgba(0,255,136,0.16); border-color: #0f8; color: #0f8; }
   .field-label { font-size: 0.62rem; color: #8c8c8c; text-transform: uppercase; letter-spacing: 0.05em; margin: 8px 0 4px; }
   .ev-head { display: block; width: 100%; text-align: left; background: none; border: 0; padding: 0; margin: 8px 0 4px; cursor: pointer; font: inherit; font-size: 0.62rem; color: #8c8c8c; text-transform: uppercase; letter-spacing: 0.05em; }
   .ev-head:hover { color: #0f8; }
+  .seg-row.pairs .seg-btn { flex: 1 1 40%; }               /* two by two: the names are too long for four in a row */
+  .seg-row.nums .seg-btn { flex: 1 1 0; min-width: 0; }    /* short numbers stay on one line */
+  .hint + .seg-row, .hint > .seg-row, .ext-select + .seg-row { margin-top: 8px; }
   .weight-row { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; min-width: 0; }
+  #mixRow label, #fxMixRow label { width: auto; }
   .weight-row label { font-size: 0.64rem; color: #999; width: 32px; flex: none; }
   /* min-width:0 matters here specifically: a range input's default intrinsic
      min-width resists flex-shrink even with flex:1 set, which pushed every
@@ -135,7 +140,7 @@
   #radar.dragging, #radar.dragging .stem-dot { cursor: grabbing; }
   .grid-ring { fill: rgba(255,255,255,0.03); stroke: rgba(255,255,255,0.14); stroke-width: 1; }
   .grid-line { stroke: rgba(255,255,255,0.09); stroke-width: 1; }
-  .grid-text { fill: #707070; font-size: 11px; font-weight: 700; text-anchor: middle; }
+  .grid-text { fill: #8f8f8f; font-size: 11px; font-weight: 700; text-anchor: middle; }
   .head { fill: rgba(255,255,255,0.22); }
   .stem-label { font-size: 11px; font-weight: 700; pointer-events: none; }
   .width-arc { fill: none; stroke-width: 5; stroke-linecap: round; pointer-events: none; }
@@ -192,6 +197,9 @@
   #leakRow { display: flex; align-items: center; gap: 8px; margin: 10px 0 4px; }
   #leakRow input[type=range] { margin-top: 0; flex: 1; min-width: 0; }
   #leakRow .field-label { flex: none; margin: 0; }
+  #ambienceRow { display: flex; align-items: center; gap: 8px; margin: 8px 0 4px; }
+  #ambienceRow input[type=range] { margin-top: 0; flex: 1; min-width: 0; }
+  #ambienceRow .field-label { flex: none; margin: 0; }
   #masterVolLabel { margin: 0; flex: none; white-space: nowrap; }
 
   /* --- buttons --- */
@@ -283,11 +291,22 @@
     .fader { width: 26px; }
     .card-row { gap: 7px; }
     .tog-btn { padding: 5px 4px; letter-spacing: 0; }
+    .stem-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }     /* two cards side by side on every phone */
+  }
+  @media (max-width: 330px) { .stem-grid { grid-template-columns: 1fr; } }
+  /* A finger needs more room than a mouse pointer. */
+  @media (pointer: coarse) {
+    .tog-btn { min-height: 31px; }
+    .seg-btn { min-height: 34px; }
+    body .link-btn, body .linklike { padding: 8px 4px; }
+    body .song-split { min-height: 28px; min-width: 32px; }
+    body summary, #ledStripsSetup summary, body .ev-head { padding: 9px 0; }
   }
 
   /* --- per-stem level meter, under the card head --- */
   .level { height: 3px; border-radius: 2px; background: rgba(255,255,255,0.07); margin: -4px 2px 8px; overflow: hidden; }
-  .level-fill { height: 100%; width: 0%; background: currentColor; opacity: 0.85; transition: width 60ms linear; }
+  /* Scaled, not sized: a width transition lays the whole page out on every frame while the music plays. */
+  .level-fill { height: 100%; width: 100%; background: currentColor; opacity: 0.85; transform: scaleX(0); transform-origin: left; transition: transform 60ms linear; }
   /* --- drum-kit parts: shown only for a song that has them --- */
   .stem-note { margin-left: auto; font-size: 0.56rem; font-weight: 800; letter-spacing: 0.04em; color: #8a8a8a; text-transform: uppercase; }
   /* A stem the song does not have collapses to its heading; it still takes a dropped audio file. */
@@ -299,6 +318,7 @@
   .led-btn { display: flex; align-items: center; justify-content: center; gap: 5px; }
   .led-btn .swatch { width: 9px; height: 9px; border-radius: 50%; display: inline-block; background: #333; }
   .led-btn.open { background: rgba(255,255,255,0.16); }
+  .led-btn.open:not(.on), .ext-btn.open:not(.on), .fx-btn.open:not(.on) { color: #eee; }
   .led-btn[hidden] { display: none; }
   #ledPanel, #outputPanel { margin-top: 12px; padding-top: 12px; border-top: 1px solid rgba(255,255,255,0.08); }
   #surroundPanel { margin-bottom: 10px; }
@@ -393,19 +413,22 @@
   .phone-btn.on { background: rgba(77,184,255,0.18); border-color: #4db8ff; color: #4db8ff; }
   .cam-btn.on { background: rgba(255,204,51,0.18); border-color: #ffcc33; color: #ffcc33; }
 
-  /* --- app shell: a fixed-height tool, not a scrolling page. Each window
-     (panel) scrolls inside itself; a rail of icons on the right edge shows or
-     hides them. Same in the web app and the rig page - see PARITY.md. --- */
+  /* --- app shell: the page scrolls as a whole, and the windows that fit the
+     screen stay in view meanwhile (.stick, SSUI.keepInView). A rail of icons on
+     the left edge shows or hides them. Same in the web app and the rig page -
+     see PARITY.md. --- */
   html, body { height: 100%; }
   body { overflow-x: hidden; overflow-y: auto; padding: 10px 10px 10px 62px; }
-  #app { display: flex; gap: 12px; min-height: calc(100vh - 20px); min-height: calc(100dvh - 20px); align-items: flex-start; max-width: none; margin: 0;
-         overflow-x: auto; overflow-y: visible; }
+  #app { display: flex; flex-wrap: wrap; gap: 12px; min-height: calc(100vh - 20px); min-height: calc(100dvh - 20px); align-items: flex-start; max-width: none; margin: 0; }
   #app > .panel { position: relative; display: flex; flex-direction: column; flex: 1 1 0; min-width: 270px; min-height: 0;
                   overflow: visible; order: 0; }
   #app > .panel[hidden] { display: none; }
   #app > #stemCol { flex-grow: 1.35; }
   #app > #centerCol { flex-grow: 1.1; }
   #app > #sideCol { flex: 0 0 340px; background: #181818; }
+  #app.stick > .panel { position: sticky; }
+  #app.has-side > .panel:not(#sideCol):not(#performCol) { min-width: 220px; }      /* they make room for the settings beside them */
+  @media (max-width: 1250px) { #app > #sideCol { flex-basis: 300px; } }
   #app > .panel > * { flex: none; }
   .panel-title { padding-right: 30px; }
   .pn-hide { position: absolute; top: 8px; right: 8px; z-index: 2; width: 24px; height: 24px; padding: 0; border-radius: 6px; cursor: pointer;
@@ -420,10 +443,10 @@
   .close-btn { background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.14); color: #aaa; border-radius: 7px;
                width: 30px; height: 28px; font-size: 1.05rem; line-height: 1; cursor: pointer; flex: none; }
   .close-btn:hover { color: #eee; background: rgba(255,255,255,0.12); }
-  #sideCol #spatialPanel, #sideCol #ledPanel, #sideCol #extPanel, #sideCol #fxPanel { margin: 0 0 12px; padding: 0; border-top: none; }
+  #sideCol #spatialPanel, #sideCol #ledPanel, #sideCol #extPanel, #sideCol #fxPanel, #sideCol #sepPanel { margin: 0 0 12px; padding: 0; border-top: none; }
   #sideCol #spatialPanel:not([hidden]) ~ #fxPanel:not([hidden]) { margin-top: 18px; padding-top: 12px; border-top: 1px solid rgba(255,255,255,0.1); }
   /* --- effects (js/effects.js) --- */
-  .fx-btn.on { color: #c58cff; border-color: rgba(197,140,255,0.6); background: rgba(197,140,255,0.12); }
+  .fx-btn.on { color: #d3a8ff; border-color: rgba(197,140,255,0.6); background: rgba(197,140,255,0.12); }
   .fx-btn.open { background: rgba(255,255,255,0.16); }
   .fx-now { display: flex; align-items: center; gap: 12px; margin: 10px 0 4px; }
   .fx-dial { width: 64px; height: 64px; flex: none; }
@@ -434,21 +457,44 @@
   .ext-btn.on { color: #ffb347; border-color: rgba(255,179,71,0.6); background: rgba(255,179,71,0.12); }
   .ext-btn.open { background: rgba(255,255,255,0.16); }
   .stem-card[hidden] { display: none; }
+  .online-row { display: flex; gap: 6px; margin: 4px 0; }
+  .online-row input { flex: 1; min-width: 0; background: #1c1c1c; color: #eee; border: 1px solid rgba(255,255,255,0.2); border-radius: 8px; padding: 8px; font-size: 0.8rem; }
+  .online-row .seg-btn { flex: 0 0 auto; }
+  .online-bar { height: 4px; background: rgba(255,255,255,0.1); border-radius: 2px; overflow: hidden; margin: 4px 0; }
+  .online-bar > div { height: 100%; width: 0; background: #0f8; transition: width 0.3s; }
+  #sepOnBtn.on { background: #0f8; border-color: #0f8; color: #111; }
+  #sepStatus.problem { color: #fb7; }
+  #sepHelperBlock { margin: 8px 0 4px; padding: 10px; border-radius: 10px; border: 1px solid rgba(255,187,119,0.35); background: rgba(255,187,119,0.06); }
+  #sepHelperBlock .action { margin-bottom: 0; }
+  .sep-stems { margin: 8px 0 4px; display: grid; gap: 5px; }
+  .sep-stem { display: grid; grid-template-columns: 58px 1fr 40px 44px; align-items: center; gap: 8px; min-width: 0; }
+  .sep-stem b { font-size: 0.64rem; letter-spacing: 0.04em; }
+  .sep-stem .how { min-width: 0; }
+  .sep-stem .how span { display: block; font-size: 0.62rem; color: #999; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .sep-stem .how.still span { color: #fb7; }
+  .sep-stem .how i { display: block; height: 4px; margin-top: 3px; border-radius: 2px; background: rgba(255,255,255,0.08); overflow: hidden; }
+  .sep-stem .how u { display: block; height: 100%; width: 0; background: currentColor; transition: width 60ms linear; }
+  .sep-stem .deg { font-size: 0.66rem; color: #bbb; text-align: right; font-variant-numeric: tabular-nums; }
+  .sep-stem .tog-btn { padding: 5px 2px; }
   .ext-select { width: 100%; background: #1c1c1c; color: #eee; border: 1px solid rgba(255,255,255,0.2); border-radius: 8px; padding: 8px; font-size: 0.8rem; }
 
   /* --- rail: one icon per window, down the right edge --- */
   #rail { position: fixed; left: 0; top: 0; bottom: 0; width: 52px; display: flex; flex-direction: column; align-items: center; gap: 6px;
           padding: 10px 0; overflow-y: auto; scrollbar-width: none; background: #161616; border-right: 1px solid rgba(255,255,255,0.08); z-index: 18; }
   .rail-btn { width: 44px; padding: 6px 0 4px; border-radius: 10px; border: 1px solid transparent; background: rgba(255,255,255,0.05); color: #b8b8b8; cursor: pointer;
-              display: flex; flex-direction: column; align-items: center; gap: 3px; font-size: 0.5rem; font-weight: 800; letter-spacing: 0.04em; text-transform: uppercase; }
+              display: flex; flex-direction: column; align-items: center; gap: 3px; font-size: 0.5rem; font-weight: 700; letter-spacing: 0.01em; text-transform: uppercase; }
   .rail-btn span { text-align: center; line-height: 1.1; }
   .rail-btn svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
   .rail-btn:hover { color: #ddd; background: rgba(255,255,255,0.06); }
   .rail-btn.on { color: #0f8; background: rgba(0,255,136,0.12); border-color: rgba(0,255,136,0.35); }
+  #sepBtn span { font-size: 0.47rem; letter-spacing: 0; }      /* SEPARATE is the widest word in the bar */
+  #sepBtn span { font-size: 0.47rem; letter-spacing: 0; }      /* SEPARATE is the widest word in the bar */
+  .rail-btn.live, .rail-btn.live:hover { color: #111; background: #0f8; border-color: #0f8; }        /* Live separate is running, or Perform is moving the stems */
+  .rail-btn.problem, .rail-btn.problem:hover { color: #fc9; background: #5a2a00; border-color: #f93; }
 
   @media (max-width: 899px) {
     /* A phone shows one window at a time; the rail picks which. */
-    #app > .panel { min-width: 0; }
+    #app > .panel, #app.has-side > .panel:not(#sideCol):not(#performCol) { min-width: 0; }
     .pn-hide { display: none; }
     /* The Spatial / LED settings take the whole screen beside the rail and
        scroll inside it, with the title (and its close button) pinned on top;
@@ -475,6 +521,58 @@
 <div id="app">
 
   <aside class="panel" id="sideCol" hidden>
+    <div id="sepPanel" hidden>
+      <div class="spatial-title"><span>LIVE SEPARATE</span><button id="sepCloseBtn" class="close-btn" title="Close" aria-label="Close live separate panel">&times;</button></div>
+      <div class="hint left">Splits whatever is playing into <b>Vocals, Drums, Bass and Other</b> while it plays. Those four stems move, glow and take effects as usual; the other stems have nothing to play. Turning it on pauses the song.</div>
+      <div id="sepHelperBlock" hidden>
+        <div class="hint left" id="sepHelperHint" role="status"></div>
+        <button id="sepHelperBtn" class="action"></button>
+      </div>
+      <button id="sepOnBtn" class="action" aria-pressed="false">Turn on</button>
+      <div class="hint left" id="sepStatus" role="status"></div>
+      <div id="sepStems" class="sep-stems" hidden></div>
+      <div class="seg-row"><button id="sepMoveBtn" class="seg-btn" title="Arms the four stems and gives each one that has no motion of its own something to do: Drums step round with the beat, Bass changes sides, Vocals sway, Other circles" hidden>Move with the music</button></div>
+      <div class="hint left" id="sepMotionHint" hidden></div>
+      <div class="field-label">Sound to separate</div>
+      <div class="seg-row" id="sepSourceRow">
+        <button class="seg-btn" data-value="0">Browser tab</button>
+        <button class="seg-btn" data-value="1">Sound input</button>
+        <button class="seg-btn" data-value="2">Online link</button>
+      </div>
+      <div id="sepTabBlock" class="hint left">
+        Press <b>Turn on</b>, pick the tab with the video in the browser's list and leave <b>Also share tab audio</b> ticked. You then hear the video only through the stems, with the sound about a fifth of a second behind the picture. "Stop sharing" in the browser's bar turns it off as well. Chrome or Edge only.
+        <div class="seg-row"><button id="sepAgainBtn" class="seg-btn" hidden>Pick another tab</button></div>
+      </div>
+      <div id="sepDeviceBlock">
+        <div class="field-label">Input device</div>
+        <select id="sepDevice" class="ext-select" aria-label="Input device to separate"></select>
+        <div class="field-label">Channels of that device</div>
+        <div class="seg-row" id="sepPairRow">
+          <button class="seg-btn" data-value="1">1&ndash;2</button>
+          <button class="seg-btn" data-value="2">3&ndash;4</button>
+          <button class="seg-btn" data-value="3">5&ndash;6</button>
+          <button class="seg-btn" data-value="4">7&ndash;8</button>
+        </div>
+      </div>
+      <div id="sepOnlineBlock">
+        <div class="field-label">A YouTube, SoundCloud, Bandcamp... link</div>
+        <div class="online-row"><input type="url" id="sepUrl" placeholder="https://www.youtube.com/watch?v=..." autocomplete="off" spellcheck="false" aria-label="Link to separate"><button id="sepFetchBtn" class="seg-btn" title="Download the audio on this PC (the helper's yt-dlp)">Load</button></div>
+        <div class="hint left" id="sepOnlineStatus"></div>
+        <div class="seg-row"><button id="sepPlayBtn" class="seg-btn">Play</button><button id="sepLoopBtn" class="seg-btn" title="Start again at the end">Loop</button></div>
+        <div class="field-label">Uses the Online audio of</div>
+        <select id="sepStem" class="ext-select" aria-label="Which input stem's Online audio to separate"></select>
+      </div>
+      <div id="sepGainBlock">
+        <div class="field-label">Level into the separator</div>
+        <div class="weight-row"><label>Level</label><input type="range" id="sepGain" min="0" max="2" step="0.01"><output id="sepGainOut"></output></div>
+      </div>
+      <div class="field-label">Quality</div>
+      <div class="seg-row" id="sepLiteRow">
+        <button class="seg-btn" data-value="0" title="Vocals, drums and bass each separated">Full</button>
+        <button class="seg-btn" data-value="1" title="Uses less of the PC. Bass is only the lowest notes; the rest of it stays in Other">Light</button>
+      </div>
+    </div>
+
     <div id="ledPanel" hidden>
       <div class="spatial-title"><span>LED &mdash; <span id="ledStemName"></span></span><button id="ledCloseBtn" class="close-btn" title="Close" aria-label="Close LED panel">&times;</button></div>
       <div class="seg-row" id="ledOnRow">
@@ -482,7 +580,7 @@
         <button class="seg-btn" data-value="0">Hide</button>
       </div>
       <div class="field-label">Colour</div>
-      <div class="weight-row"><input type="color" id="ledColor"><output id="ledColorHex"></output></div>
+      <div class="weight-row"><input type="color" id="ledColor" aria-label="LED colour"><output id="ledColorHex"></output></div>
       <div class="field-label">Width (degrees of the ring the patch spans either side of the stem)</div>
       <div class="weight-row"><label>Width</label><input type="range" id="ledSpread" min="1" max="90" step="1"><output id="ledSpreadOut"></output></div>
       <div class="field-label">Tail (seconds the trail behind a moving stem takes to fade &mdash; 0 = none)</div>
@@ -494,6 +592,7 @@
     <div id="extPanel" hidden>
       <div class="spatial-title"><span>EXTERNAL INPUT &mdash; <span id="extStemName"></span></span><button id="extCloseBtn" class="close-btn" title="Close" aria-label="Close external input panel">&times;</button></div>
       <div class="hint left">Sound from a microphone, a line-in, a USB interface or a virtual cable (Ableton's output through a virtual cable, Voicemeeter, ...) is added to this stem and moves with it. "System audio" takes whatever a screen or a tab is playing: pick the screen and tick "Share system audio" (or a tab with "Share tab audio"). The browser asks for permission the first time. Use headphones with a mic.</div>
+      <div class="seg-row"><button id="extTabBtn" class="seg-btn" title="Play a video in another tab (YouTube...) and hear its sound from this stem only">Video in a browser tab</button></div>
       <div class="field-label">Input device</div>
       <select id="extDevice" class="ext-select"></select>
       <div class="field-label">Channels of that device</div>
@@ -507,7 +606,21 @@
       <div class="field-label">Level (a line-level player may need less than a mic)</div>
       <div class="weight-row"><label>Level</label><input type="range" id="extGain" min="0" max="2" step="0.01"><output id="extGainOut"></output></div>
       <div class="hint left" id="extHint"></div>
+      <div id="extOnlineBlock">
+        <div class="field-label">Online audio &mdash; a YouTube, SoundCloud, Bandcamp... link</div>
+        <div class="online-row"><input type="url" id="extUrl" placeholder="https://www.youtube.com/watch?v=..." autocomplete="off" spellcheck="false"><button id="extFetchBtn" class="seg-btn" title="Download the audio with the SpatialStage Helper and play it from this stem">Load</button></div>
+        <div class="online-bar" id="extOnlineBar" hidden><div></div></div>
+        <div class="hint left" id="extOnlineStatus"></div>
+        <div class="seg-row">
+          <button id="extOnlinePlayBtn" class="seg-btn">Play</button>
+          <button id="extOnlineLoopBtn" class="seg-btn" title="Start again at the end">Loop</button>
+          <button id="extOnlineClearBtn" class="seg-btn" title="Stop and forget this link">Clear</button>
+        </div>
+        <div class="weight-row"><label>Level</label><input type="range" id="extOnlineGain" min="0" max="2" step="0.01"><output id="extOnlineGainOut"></output></div>
+      </div>
       <div id="extRemoveBlock">
+        <div class="field-label">Instrument</div>
+        <div class="seg-row"><button id="extInstBtn" class="seg-btn" title="Play a synthesiser on this stem, from a MIDI keyboard or on the screen">Play an instrument here</button></div>
         <button id="extRemoveBtn" class="action" title="Take this stem out of the window again">Remove this stem</button>
       </div>
     </div>
@@ -632,7 +745,7 @@
           <button class="seg-btn" data-value="8">8</button>
         </div>
         <div class="field-label">Positions around the circle (4 = the four speakers)</div>
-        <div class="seg-row" id="beatStepsRow">
+        <div class="seg-row nums" id="beatStepsRow">
           <button class="seg-btn" data-value="2">2</button>
           <button class="seg-btn" data-value="3">3</button>
           <button class="seg-btn" data-value="4">4</button>
@@ -640,7 +753,7 @@
           <button class="seg-btn" data-value="8">8</button>
         </div>
         <div class="field-label">Order</div>
-        <div class="seg-row" id="beatPatternRow">
+        <div class="seg-row pairs" id="beatPatternRow">
           <button class="seg-btn" data-value="0">&rarr; Clockwise</button>
           <button class="seg-btn" data-value="1">&larr; Anticlockwise</button>
           <button class="seg-btn" data-value="2">&harr; Back and forth</button>
@@ -831,7 +944,7 @@
             <button class="seg-btn" data-value="8">8</button>
           </div>
           <div class="field-label">Knob positions</div>
-          <div class="seg-row" id="fxBeatStepsRow">
+          <div class="seg-row nums" id="fxBeatStepsRow">
             <button class="seg-btn" data-value="2">2</button>
             <button class="seg-btn" data-value="3">3</button>
             <button class="seg-btn" data-value="4">4</button>
@@ -839,7 +952,7 @@
             <button class="seg-btn" data-value="8">8</button>
           </div>
           <div class="field-label">Order</div>
-          <div class="seg-row" id="fxBeatPatternRow">
+          <div class="seg-row pairs" id="fxBeatPatternRow">
             <button class="seg-btn" data-value="0">&rarr; Clockwise</button>
             <button class="seg-btn" data-value="1">&larr; Anticlockwise</button>
             <button class="seg-btn" data-value="2">&harr; Back and forth</button>
@@ -871,7 +984,7 @@
     <div class="panel-title">Stems &mdash; drag dial to place &middot; ARM = follows rotate</div>
     <div class="stem-grid" id="stemGrid"></div>
     <div class="quick-row">
-      <button id="addStemBtn" title="Add a stem that plays a sound input (a mic, a CD player, another program)">+ Add stem (live input)</button>
+      <button id="addStemBtn" title="Add a stem that plays a sound input (a mic, a CD player, another program) or audio from a link (YouTube...)">+ Add stem (live input / online)</button>
     </div>
     <div class="quick-row">
       <button id="selectAllBtn">Arm All</button>
@@ -896,8 +1009,8 @@
       <circle class="grid-ring" cx="150" cy="150" r="56" fill="none"></circle>
       <line class="grid-line" x1="150" y1="38" x2="150" y2="262"></line>
       <line class="grid-line" x1="38" y1="150" x2="262" y2="150"></line>
-      <text class="grid-text" x="150" y="22">FRONT</text>
-      <text class="grid-text" x="150" y="288">BEHIND</text>
+      <text class="grid-text" x="150" y="13">FRONT</text>
+      <text class="grid-text" x="150" y="297">BEHIND</text>
       <text class="grid-text" x="-38" y="154">L</text>
       <text class="grid-text" x="338" y="154">R</text>
       <circle class="head" cx="150" cy="150" r="9"></circle>
@@ -942,6 +1055,10 @@
         <div class="seg-row chip-row" id="centreRow"></div>
         <span class="field-label" id="subLabel">Sub 50%</span>
         <input type="range" id="subSlider" min="0" max="1" step="0.01" value="0.5" aria-label="Sub level: every stem below 120 Hz">
+      </div>
+      <div id="ambienceRow" hidden title="The room and reverb in the stereo recordings - the side of the mix, left minus right - also play from the rear speakers, whatever moves. A sound in the middle (a voice, the kick) never does. 0 = off">
+        <span class="field-label" id="ambienceLabel">Ambience to rears 0%</span>
+        <input type="range" id="ambienceSlider" min="0" max="1" step="0.01" value="0" aria-label="Ambience of the stereo mix to the rear speakers">
       </div>
       <div class="field-label">Left / right &mdash; sound and LED strip together (swap if the room feels back-to-front)</div>
       <div class="seg-row" id="lrSwapRow">
@@ -1089,7 +1206,9 @@
   </section>
 </dialog>
 
+<script src="js/ui.js"></script>
 <script src="js/stems.js"></script>
+<script src="js/radar.js"></script>
 <script src="js/wav.js"></script>
 <script src="js/curves.js"></script>
 <script src="js/pair.js"></script>
@@ -1097,10 +1216,16 @@
 <script src="js/vendor/jsQR.js"></script>
 <script src="js/qr.js"></script>
 <script src="js/beats.js"></script>
+<script src="js/livemotion.js"></script>
+<script src="js/live.js"></script>
 <script src="js/events.js"></script>
+<script src="js/perform.js"></script>
 <script src="js/effects.js"></script>
+<script src="js/keys.js"></script>
+<script src="js/synth.js"></script>
 <script src="js/engine.js"></script>
 <script src="js/motion.js"></script>
+<script src="js/synthweb.js"></script>
 <script src="js/helper.js"></script>
 <script src="js/songs.js"></script>
 <script src="js/hands.js"></script>
@@ -1108,6 +1233,8 @@
 <script src="js/sensor.js"></script>
 <script src="js/mp3.js"></script>
 <script src="js/led.js"></script>
+<script src="js/performui.js"></script>
+<script src="js/synthui.js"></script>
 <script src="js/app.js"></script>
 </body>
 </html>

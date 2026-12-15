@@ -11,8 +11,12 @@
 // Every numeric mapping (pitch range, onset scale, band dB window, circle/
 // sine shapes, vector-space blending) is copied from the generators rather
 // than re-derived, so a saved preset means the same thing on both rigs.
+//
+// On top of every stem's own motion come Perform (js/perform.js: scenes, pads, room, speed) and then the
+// sound events (js/events.js), in this order on both rigs.
 (function () {
   const TICK_MS = 25;
+  const PERFORM_CUES = { evCues: 3, evRoom: 8 };   // Perform's distance: further = quieter and duller, no Doppler (bridge/server.js)
   const SMOOTH_MIN = 0.02, LEVEL_LO = 50, LEVEL_HI = 90;   // bridge/server.js
   const DEG = Math.PI / 180;
   const wrap180 = (d) => ((d + 180) % 360 + 360) % 360 - 180;
@@ -122,6 +126,7 @@
       this.events = new SSEvents.EventLayer(index);
       this.ev = null;          // the layer's last output while it is doing anything, for the UI
       this.evRate = 1;         // Modulate: how much faster the preset motion runs right now
+      this.speed = 1;          // Perform's Speed, for the preset motion
       this.stemCount = stemCount;
       this.smoothingNow = 1;   // the k actually in use, for the panel's hint
       this.phone = 0;          // degrees, relative to the stem's base (the UI's "rotate")
@@ -137,7 +142,8 @@
       this.tickCount = 0;
       this.out = 0;            // last output offset (degrees, pre-base)
       this.motionOut = 0;      // the blended, smoothed motion before base is added - placing a stem works back from it
-      this.effective = 0;      // absolute azimuth sent to the engine
+      this.own = 0;            // absolute azimuth of the stem's own motion
+      this.effective = 0;      // absolute azimuth sent to the engine: own, then Perform, then a sound event
     }
 
     set(param, value) {
@@ -194,16 +200,24 @@
       if (this.armed) {
         this.motionOut = smoothed;
         this.out = wrap180(smoothed + p.base);
-        this.effective = wrap180(geometryBase + this.out);
+        this.own = wrap180(geometryBase + this.out);
       } else {
         // Snap to the offset that puts the stem at 0 deg once base and
         // geometry are added back on, so a re-armed stem glides out from
         // centre instead of jumping to its base first.
         this.finalSmooth.snap(wrap180(-geometryBase - p.base));
         this.out = wrap180(-geometryBase);
-        this.effective = 0;
+        this.own = 0;
       }
-      this._events(dt, engine, geometryBase);
+    }
+
+    // The second half of the tick: what Perform makes of it (over: { az, dist }, or null where it leaves
+    // the stem alone), and a sound event on top.
+    finish(dt, engine, geometryBase, over) {
+      this.effective = over ? over.az : this.own;
+      const cues = this._events(dt, engine, geometryBase);
+      const far = over && over.dist !== 1 ? SSEvents.cues(over.dist, PERFORM_CUES) : null;
+      engine.setDistance(this.stem, far ? { gain: cues.gain * far.gain, cutoff: Math.min(cues.cutoff, far.cutoff), delayMs: cues.delayMs } : cues);
       engine.setAzimuth(this.stem, this.effective);
     }
 
@@ -212,7 +226,7 @@
     _sources(dt, engine, motion) {
       const p = this.params;
       // --- preset-source: 0 circle, 1 sine ---
-      const rate = p.presetRate * this.evRate;
+      const rate = p.presetRate * this.evRate * this.speed;
       this.presetPhase = (this.presetPhase + rate * dt) % 1;
       let presetAz;
       if (p.presetMode >= 0.5) {
@@ -223,7 +237,7 @@
 
       // --- fft-source (analysing whichever stem fftSrc points at) ---
       if (this.fftContributes() && engine.ctx) {
-        const srcStem = engine.stems[p.fftSrc] || this.stem;
+        const srcStem = engine.heardSource(p.fftSrc) || this.stem;
         const nodes = engine.nodes[srcStem];
         if (p.fftMode < 0.5) {
           if (this.tickCount % 2 === 0) this._pitchTick(nodes.analyser, engine.ctx.sampleRate);
@@ -241,8 +255,11 @@
         } else if (p.fftMode >= 3.5) {
           // 4 Follow = the stem's own stereo position, 5 Sections = a spot
           // per section of the song (both from js/curves.js).
-          const cur = engine.curveOf(srcStem, p.fftMode < 4.5 ? 'balance' : 'sections');
-          if (cur && engine.song.duration > 0) {
+          // Live separate has no song to read: its stems are measured as they play (js/livemotion.js).
+          const live = engine.liveMotion(srcStem);
+          const cur = live ? null : engine.curveOf(srcStem, p.fftMode < 4.5 ? 'balance' : 'sections');
+          if (live) this.fftAz = live.curve(srcStem, p.fftMode >= 4.5, live.at(engine.ctx.currentTime) + BEAT_LEAD_MS / 1000 * SSLive.FPS);
+          else if (cur && engine.song.duration > 0) {
             const idx = Math.min(cur.length - 1, Math.max(0, Math.floor(engine.position() / engine.song.duration * cur.length)));
             this.fftAz = cur[idx] * 360 - 180;
           }
@@ -274,14 +291,14 @@
 
     // Sound events on top of everything above: the layer reads the stem's
     // own audio, and while it is doing something it moves the stem
-    // (Override / Offset), speeds up its preset motion (Modulate) and sets
-    // its distance cues. bridge/server.js's eventsTick does the same for Pd.
+    // (Override / Offset), speeds up its preset motion (Modulate) and has
+    // distance cues, which it returns. bridge/server.js's eventsTick does the same for Pd.
     _events(dt, engine, geometryBase) {
       const p = this.params, L = this.events;
       const active = this.armed && p.evOn === 1;
       if (!active && !L.beh && L.w === 0) {
-        if (this.ev) { this.ev = null; this.evRate = 1; engine.setDistance(this.stem, { gain: 1, cutoff: 20000, delayMs: 0 }); }
-        return;
+        this.ev = null; this.evRate = 1;
+        return { gain: 1, cutoff: 20000, delayMs: 0 };
       }
       const f = active ? engine.featuresOf(this.stem) : null;
       const o = L.tick(dt, {
@@ -289,9 +306,9 @@
         frame: f && { t: performance.now() / 1000, level: f.level, hi: f.hi, lo: f.lo },
       });
       this.ev = o;
-      this.evRate = o.rate;
+      this.evRate = p.evMode === 2 ? o.rate : 1;
       this.effective = o.az;
-      engine.setDistance(this.stem, o.cues);
+      return o.cues;
     }
 
     // Where this stem's phone is pointing, as an absolute direction.
@@ -306,16 +323,21 @@
     // (still analysing, or the source is silent right now).
     _beatStep(engine, motion) {
       const p = this.params;
-      const entry = engine.beatsOf();
-      if (!entry || entry.status !== 'ready') return null;
       const mix = p.beatSrc >= this.stemCount;
-      const srcStem = mix ? null : engine.stems[p.beatSrc];
+      const srcStem = mix ? 'mix' : engine.heardSource(p.beatSrc);
+      const lead = (BEAT_LEAD_MS + p.beatNudge) / 1000, live = engine.liveMotion(srcStem);
+      const entry = live ? null : engine.beatsOf();
+      if (!live && (!entry || entry.status !== 'ready')) return null;
       const level = mix ? motion.songLevel() : engine.envDb(srcStem);
       if (level < BEAT_GATE_LEVEL) return null;
-      const src = mix ? entry.data.song : entry.data.stems[srcStem];
-      const times = !src ? [] : p.beatFollow === 1 ? peakTimes(src, p.beatSense) : src.beats;
-      if (!times.length) return 0;   // no steady beat (or no audio): sit still
-      const i = lastBeatAtOrBefore(times, engine.position() + (BEAT_LEAD_MS + p.beatNudge) / 1000);
+      let i;                         // which beat or peak of the source this is
+      if (live) i = live.count(srcStem, p.beatFollow === 1, p.beatSense, live.at(engine.ctx.currentTime) + lead * SSLive.FPS) - 1;
+      else {
+        const src = mix ? entry.data.song : entry.data.stems[srcStem];
+        const times = !src ? [] : p.beatFollow === 1 ? peakTimes(src, p.beatSense) : src.beats;
+        if (!times.length) return 0;   // no steady beat (or no audio): sit still
+        i = lastBeatAtOrBefore(times, engine.position() + lead);
+      }
       const step = Math.floor(Math.max(i, 0) / p.beatEvery);
       return stepAzimuth(patternIndex(p.beatPattern, step, p.beatSteps, this.index), p.beatSteps);
     }
@@ -429,9 +451,12 @@
         this.stems[s] = new StemMotion(s, i, engine.stems.length);
         // Until the first tick, show each stem at its home position rather
         // than piled up at 0 deg.
-        this.stems[s].effective = engine.geometry[s].azimuth;
+        this.stems[s].own = this.stems[s].effective = engine.geometry[s].azimuth;
         this.fx[s] = new FxMotion(s, i, engine.stems.length);
       });
+      this.perf = SSPerform.defaults();                         // Perform's settings: not saved, a reload starts without it
+      this.performer = new SSPerform.Perform(engine.stems);
+      this.performOpened = false;                               // the Perform screen was opened: have the songs' beats ready
       this.timer = null; this.lastAt = 0;
       this.onTick = null;
     }
@@ -445,11 +470,61 @@
       const dt = Math.min(0.25, (now - this.lastAt) / 1000);
       this.lastAt = now;
       this._songLevel = null;
-      for (const s of this.engine.stems) {
-        this.stems[s].tick(dt, this.engine, this.engine.geometry[s].azimuth, this);
+      const engine = this.engine, P = this.performer;
+      for (const s of engine.stems) {
+        this.stems[s].speed = P.rate;
+        this.stems[s].tick(dt, engine, engine.geometry[s].azimuth, this);
       }
-      for (const s of this.engine.stems) this.fx[s].tick(dt, this.engine, this);
+      P.clock.tick(dt, now / 1000, this._beat());
+      const over = P.tick(dt, this.perf, (s) => this.stems[s].own, (s) => this.stems[s].armed, this._upmixSource());
+      for (const s of engine.stems) this.stems[s].finish(dt, engine, engine.geometry[s].azimuth, over[s]);
+      engine.setRoom(P.room);
+      engine.fadeTick();
+      for (const s of engine.stems) this.fx[s].tick(dt, engine, this);
+      if (this.instruments) this.instruments.tick(dt);           // their sound follows where their stem is now (synthweb.js)
       if (this.onTick) this.onTick();
+    }
+
+    /* ---- Perform (js/perform.js; on the rig: handlePerform and eventsTick in bridge/server.js) ---- */
+
+    // { scene | amount | speed | room | fade | pad + down | pin + az | tap | auto | clear | watch }
+    perform(msg) {
+      this.performOpened = true;
+      if (msg.tap) this.performer.clock.tap(performance.now() / 1000);
+      if (msg.auto) this.performer.clock.auto();
+      if (typeof msg.pin === 'string' && !this.stems[msg.pin]) return;
+      SSPerform.apply(this.perf, msg);
+    }
+    performStatus() { return this.performer.status(this.perf); }
+    // Upmix: where the stereo mix has a stem now (-1 left .. 1 right, null not known yet), for this tick. Live separate
+    // measures it as it plays (livemotion.js); a song has each stem's Follow curve, worked out here at most one stem a
+    // tick, so choosing Upmix never holds the page up. The rig's bridge does the same (upmixSource in server.js).
+    _upmixSource() {
+      if (this.perf.scene !== 'upmix') return null;
+      const engine = this.engine;
+      let budget = 1;
+      return (s) => {
+        const name = engine.heardSource(engine.stems.indexOf(s)), live = engine.liveMotion(name);
+        if (live) return Math.max(-1, Math.min(1, live.curve(name, false, live.at(engine.ctx.currentTime) + BEAT_LEAD_MS / 1000 * SSLive.FPS) / 90));
+        const song = engine.song;
+        if (!song || !(song.duration > 0)) return null;
+        if (!song.buffers[s]) return undefined;                // not in this song: not waited for (the rig: upmixSource)
+        if (!song.curves['balance:' + s] && budget-- <= 0) return null;
+        return SSPerform.mixAt(engine.curveOf(s, 'balance'), engine.position() + SSPerform.UPMIX_LEAD, song.duration);
+      };
+    }
+    // Every stem goes from where it is heard now to where it belongs, in this many seconds (a setup fading in).
+    glide(seconds) { this.performer.glide(seconds); }
+    // The beat it keeps to: the separated sound's, or the playing song's once that has been analysed.
+    _beat() {
+      const engine = this.engine, live = engine.liveMotion('mix');
+      if (live) {
+        const b = live.beat(live.at(engine.ctx.currentTime) + BEAT_LEAD_MS / 1000 * SSLive.FPS);
+        return b.bpm ? { bpm: b.bpm, phase: b.phase, from: 'live' } : null;
+      }
+      if (!engine.playing || !this.performOpened) return null;
+      const entry = engine.beatsOf();
+      return entry && entry.status === 'ready' && entry.data.song ? SSPerform.songBeat(entry.data.song.beats, engine.position() + BEAT_LEAD_MS / 1000) : null;
     }
     // Loudest stem right now, read once per tick however many stems use the whole mix as their beat.
     songLevel() {

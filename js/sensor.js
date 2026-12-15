@@ -34,6 +34,7 @@
       this.bound = false;
       this.seen = false;        // a real reading has arrived since bind()
       this.onTurn = null; this.onFirst = null; this.onReading = null;
+      this.onAttitude = null;   // ({ tilt, roll }): how the phone is held (synth.js attitude), for the Instruments
       this.gyroPresent = null;
       this._raw = 0; this._last = null; this._unwrapped = 0; this._zero = 0; this._needZero = true;
       this.calStart = null;
@@ -113,6 +114,7 @@
     _event(e) {
       if (e.alpha === null && typeof e.webkitCompassHeading !== 'number') return;
       this._raw = this.headingOf(e);
+      if (this.onAttitude && window.SSSynth && e.beta !== null) this.onAttitude(window.SSSynth.attitude(e.beta, e.gamma));
       this._advance(e);
     }
 

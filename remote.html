@@ -71,6 +71,7 @@
 </main>
 <div id="dim" hidden>Remote is still on &middot; tap to wake</div>
 
+<script src="js/synth.js"></script>
 <script src="js/sensor.js"></script>
 <script src="js/pair.js"></script>
 <script src="js/vendor/qrcode-generator.js"></script>
@@ -96,7 +97,21 @@ turn.onTurn = (deg) => {
     if (v !== lastSent) { lastSent = v; guest.send({ t: 'turn', v }); }
   }, 33);
 };
-window.ssHeading = (h) => turn.feedHeading(h);   // called by the app's background service
+// How the phone is held, while an instrument on the PC listens to it (the page says so: wantTilt).
+let wantTilt = false, held = null, heldSent = null, heldTimer = null;
+turn.onAttitude = (a) => {
+  if (!wantTilt) return;
+  held = a;
+  if (heldTimer) return;
+  heldTimer = setTimeout(() => {
+    heldTimer = null;
+    if (heldSent && Math.abs(held.tilt - heldSent.tilt) < 0.01 && Math.abs(held.roll - heldSent.roll) < 0.01) return;
+    heldSent = held;
+    guest.send({ t: 'tilt', tilt: Math.round(held.tilt * 100) / 100, roll: Math.round(held.roll * 100) / 100 });
+  }, 33);
+};
+// Called by the app's background service; an older app sends the heading alone.
+window.ssHeading = (h, tilt, roll) => { if (typeof tilt === 'number') turn.onAttitude({ tilt, roll }); turn.feedHeading(h); };
 
 guest.onState = (st, connected) => {
   if (connected) {
@@ -126,6 +141,7 @@ for (const [a, b] of [['userName', 'userName2'], ['userName2', 'userName']]) {
 }
 guest.onMessage = (m) => {
   if (m.t === 'hello') $('note').textContent = 'The PC page is listening.';
+  else if (m.t === 'wantTilt') { wantTilt = !!m.on; heldSent = null; }
   else if (m.t === 'assign') $('assigned').textContent = 'Steering: ' + (m.stems && m.stems.length ? m.stems.join(', ').toUpperCase() : 'every stem set to Phone');
 };
 

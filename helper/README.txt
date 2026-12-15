@@ -48,6 +48,24 @@ LED strip: the page can light a WLED strip around you. Browsers cannot talk
 to WLED directly, so the page hands each frame to the helper, which sends
 it on - only ever to an address on your own local network.
 
+Online audio (helper 1.3): an added stem can play the audio of a link -
+YouTube, SoundCloud, Bandcamp, anything yt-dlp knows. The helper downloads
+it on this PC with yt-dlp (installed into its own Python the first time,
+under a minute) and the page plays it. Up to 30 minutes; live streams are
+left out. The last few downloads are kept in the "online" folder. Only
+download what you have the right to use.
+
+Live separate (helper 1.4): splits a browser tab, a sound input or a link
+into vocals, drums, bass and other WHILE it plays, about 0.17 seconds
+behind. (1.4.1: each part is rebuilt from the sound itself, so the
+separator's hash on loud kicks no longer buzzes from the speakers.) The page's "Live separate" panel offers to get the separator the
+first time (about 70 MB, once). It uses two to three processor cores; it
+times itself when it starts and uses "Light" on a PC that has no room for
+more, and goes over to Light by itself when Full falls behind. Keep other heavy programs
+closed while it runs.
+The model is StemgenRT by sweetspotsoundsystem, under CC BY-NC-SA 4.0: free
+for NON-COMMERCIAL USE ONLY. Do not use Live separate in paid shows.
+
 
 Remove
 ------
@@ -61,6 +79,9 @@ install.ps1              the installer (readable PowerShell)
 spatialstage_helper.py   the helper: a small web server on 127.0.0.1:47800
 separate_worker.py       runs Demucs on one song
 drums_worker.py          splits a song's drums into kit parts (MDX23C DrumSep)
+live_separate.py         separates sound while it plays (StemgenRT)
 uninstall.ps1            the uninstaller
 
 Demucs is by Meta AI Research (MIT licence): https://github.com/adefossez/demucs
+StemgenRT is by sweetspotsoundsystem (CC BY-NC-SA 4.0, not for commercial use):
+https://github.com/sweetspotsoundsystem/StemgenRT-5.8

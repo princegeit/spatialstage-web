@@ -11,7 +11,8 @@
 //     each armed stem's phone offset (the bridge's phoneRotate).
 //   - Stem setups: numbered presets plus setups attached to songs; a song
 //     loads its own setup, or preset 0 (js/setups.js, the bridge's model).
-const { STEMS: ALL_STEMS, DRUM_PARTS, INPUT_STEMS, GEOMETRY, COLOR: STEM_COLOR, ICONS, LEFTOVER } = SSStems;
+const { STEMS: ALL_STEMS, DRUM_PARTS, INPUT_STEMS, GEOMETRY, COLOR: STEM_COLOR, SHORT: SHORT_NAME, ICONS, LEFTOVER } = SSStems;
+const beingTouched = SSUI.beingTouched;
 const IS_PART = new Set(DRUM_PARTS);
 // The input stems have no file: they play a sound input (the EXT option, engine.setLive) and stay out
 // of the window until added with "+ Add stem". Every stem can take a sound input too.
@@ -85,6 +86,11 @@ let activeSpatialStem = null, activeLedStem = null, activeExtStem = null;
 const fxSt = {};
 for (const s of ALL_STEMS) fxSt[s] = motion.fx[s].params;
 let activeFxStem = null;
+let synthUi = null;          // the Instruments panel (js/synthui.js), made once the stems are there
+let instruments = null;      // and what it plays (js/synthweb.js)
+// Live separate: its choices and whether it runs (filled in further down), and whether its panel is open.
+const sep = { on: false }, SEP_STEMS = SSEngine.SEP_STEMS;
+let sepOpen = false;
 let lastSliderValue = 0;
 let dragging = null;
 const cards = {};
@@ -176,7 +182,8 @@ function buildCards() {
         '<button class="tog-btn led-btn" hidden><span class="swatch"></span>LED</button>' +
         '<button class="tog-btn ext-btn" title="External input: sound from a mic or line-in into this stem">EXT</button>' +
         '<button class="tog-btn fx-btn" title="Effects: reverb, echo, flanger, filters... with the knob turned by motion">FX</button>' +
-      '</div>';
+      '</div>' +
+      (IS_INPUT.has(stem) ? '<div class="card-row2"><button class="tog-btn inst-btn">INSTRUMENT</button></div>' : '');
     stemGrid.appendChild(card);
     cards[stem] = {
       card,
@@ -196,10 +203,12 @@ function buildCards() {
       led: card.querySelector('.led-btn'),
       ext: card.querySelector('.ext-btn'),
       fx: card.querySelector('.fx-btn'),
+      inst: card.querySelector('.inst-btn'),
       level: card.querySelector('.level-fill'),
       note: card.querySelector('.stem-note'),
     };
     cards[stem].fx.addEventListener('click', () => openFxPanel(stem));
+    if (cards[stem].inst) cards[stem].inst.addEventListener('click', () => openSynthPanel(stem));
     cards[stem].mute.addEventListener('click', () => setMuted(stem, !mutedStems.has(stem)));
     cards[stem].solo.addEventListener('click', () => setSolo(stem, !soloStems.has(stem)));
     cards[stem].arm.addEventListener('click', () => setArmed(stem, !selectedStems.has(stem)));
@@ -240,12 +249,15 @@ function buildCards() {
 const songHasParts = () => DRUM_PARTS.some((p) => engine.hasStem(p));
 // A stem the loaded song has no audio for (with no song loaded: the drum parts) is
 // collapsed to its heading and left off the radar and the hands.
-const stemAbsent = (stem) => IS_INPUT.has(stem) ? !inputAdded[stem] : engine.song ? stemNote(stem) === 'silent' : IS_PART.has(stem);
+const stemAbsent = (stem) => IS_INPUT.has(stem) ? !inputAdded[stem] : inSeparation(stem) ? true : sep.on && SEP_STEMS.includes(stem) ? false
+  : engine.song ? stemNote(stem) === 'silent' : IS_PART.has(stem);
 const stemShown = (stem) => !stemAbsent(stem);
+// While Live separate runs alone, what this stem would play is part of one of its four: 'in drums' or 'in other'.
+const inSeparation = (stem) => (sep.on && !engine.playing && !SEP_STEMS.includes(stem) && !IS_INPUT.has(stem) && !engine.live[stem] ? (IS_PART.has(stem) ? 'in drums' : 'in other') : '');
 
 // Why a stem has no sound right now, or '' if it has.
 function stemNote(stem) {
-  if (IS_INPUT.has(stem)) return '';   // plays a sound input, not the song
+  if (IS_INPUT.has(stem) || (sep.on && SEP_STEMS.includes(stem))) return '';   // plays a sound input or Live separate, not the song
   if (!engine.song) return '';
   if (stem === 'drums' && songHasParts()) return 'rest';
   if (!engine.hasStem(stem)) return 'silent';
@@ -256,14 +268,21 @@ function stemNote(stem) {
 // motion and smoothing included), except while a finger is on that dial,
 // when they follow the finger. Called from the motion tick too, so the
 // cards animate along with the radar.
+// Writes that would change nothing are skipped. The radar, dials and meters redraw 20 times a second, and
+// writing the same text or attribute again still makes the browser restyle, lay out and repaint the page.
+function setText(el, s) { s = String(s); if (el.textContent !== s) el.textContent = s; }
+function setAttr(el, k, v) { v = String(v); if (el.getAttribute(k) !== v) el.setAttribute(k, v); }
+function setStyle(el, k, v) { v = String(v); if (el.style[k] !== v) el.style[k] = v; }
+function showEl(el, on) { setStyle(el, 'display', on ? '' : 'none'); }
+
 function refreshPointers() {
   for (const stem of ALL_STEMS) {
     const k = cards[stem];
     if (!k) continue;
     const a = dragging === stem ? (azim[stem] || 0) : motion.stems[stem].effective;
     const rad = a * Math.PI / 180;
-    k.ptr.setAttribute('x2', 32 + 24 * Math.sin(rad));
-    k.ptr.setAttribute('y2', 32 - 24 * Math.cos(rad));
+    setAttr(k.ptr, 'x2', 32 + 24 * Math.sin(rad));
+    setAttr(k.ptr, 'y2', 32 - 24 * Math.cos(rad));
     const deg = Math.round(a);
     if (k.shown !== deg) { k.shown = deg; k.az.textContent = deg + '°'; k.knob.setAttribute('aria-valuenow', deg); }
   }
@@ -272,7 +291,7 @@ function refreshPointers() {
 function refreshMeters() {
   for (const stem of ALL_STEMS) {
     const k = cards[stem];
-    if (k) k.level.style.width = (engine.levelOf(stem) * 100) + '%';
+    if (k) setStyle(k.level, 'transform', 'scaleX(' + engine.levelOf(stem).toFixed(3) + ')');
   }
 }
 
@@ -284,15 +303,23 @@ function refreshCards() {
     const k = cards[stem];
     if (!k) continue;
     k.card.hidden = IS_INPUT.has(stem) && !inputAdded[stem];
-    const liveOn = !!engine.live[stem];
-    k.ext.classList.toggle('on', liveOn);
+    const liveOn = !!engine.live[stem], olOn = engine.onlinePlaying(stem);
+    k.ext.classList.toggle('on', liveOn || olOn);
     k.ext.classList.toggle('open', stem === activeExtStem);
-    k.ext.title = liveOn ? 'External input on: ' + (liveSettings[stem].label || 'default input') + ', channels ' + (2 * liveSettings[stem].pair - 1) + '-' + (2 * liveSettings[stem].pair)
-                         : 'External input: sound from a mic or line-in into this stem (off)';
+    k.ext.title = (olOn ? 'Online audio: ' + (onlineSettings[stem].title || onlineSettings[stem].url) + (liveOn ? ' + ' : '') : '')
+                + (liveOn ? 'External input on: ' + (liveSettings[stem].label || 'default input') + ', channels ' + (2 * liveSettings[stem].pair - 1) + '-' + (2 * liveSettings[stem].pair)
+                          : olOn ? '' : 'External input: sound from a mic, line-in or a link into this stem (off)');
     const fxOn = fxSt[stem].fx > 0;
     k.fx.classList.toggle('on', fxOn);
     k.fx.classList.toggle('open', stem === activeFxStem);
     k.fx.title = fxOn ? 'Effect: ' + SSEffects.LIST[fxSt[stem].fx].name + ' (open the Effects menu)' : 'Effects: reverb, echo, flanger, filters... with the knob turned by motion (off)';
+    if (k.inst) {
+      const name = synthUi ? synthUi.label(stem) : '';
+      setText(k.inst, name ? name.toUpperCase() : 'INSTRUMENT');
+      k.inst.classList.toggle('on', !!name);
+      k.inst.classList.toggle('open', !!synthUi && synthUi.stem === stem);
+      k.inst.title = name ? 'Instrument: ' + name + ' (open the Instruments menu)' : 'Play a synthesiser on this stem, its sound turned by the stem\'s motion (off)';
+    }
     const armed = selectedStems.has(stem);
     k.sel.setAttribute('opacity', armed ? 1 : 0.12);
     k.arm.classList.toggle('armed', armed);
@@ -316,9 +343,9 @@ function refreshCards() {
     k.card.classList.toggle('muted', m);
     const gone = stemAbsent(stem);
     k.card.style.order = gone ? 1 : 0;   // stems the song has come first
-    const note = gone ? 'empty' : stemNote(stem);
+    const part = inSeparation(stem), note = part || (gone ? 'empty' : stemNote(stem));
     k.note.textContent = note;
-    k.note.title = note === 'rest' ? 'Whatever the drum parts did not catch' : gone ? 'Not in this song - drop an audio file on this card to add it' : '';
+    k.note.title = note === 'rest' ? 'Whatever the drum parts did not catch' : part ? 'Live separate makes four stems: this one is part of ' + part.slice(3) : gone ? 'Not in this song - drop an audio file on this card to add it' : '';
     k.card.classList.toggle('absent', gone);
     const look = led.cfg.stems[stem];
     k.led.hidden = !ledOn;
@@ -348,6 +375,14 @@ function placeStem(stem, deg) {
   if (stem === activeSpatialStem) refreshSpatialPanel();
 }
 
+// What a finger, a mouse or a hand does to one stem. While a Perform scene runs, the scene decides where the
+// stems are: the stem is then held where it was dragged until the next scene, as on the Perform screen, and
+// its own place is left alone.
+const inScene = () => motion.perf.scene !== 'mine';
+function dragStem(stem, deg) {
+  if (inScene()) motion.perform({ pin: stem, az: wrap180(deg) }); else placeStem(stem, deg);
+}
+
 // Rotation (slider, phone, group drags): adds to each armed stem's phone
 // offset. Not a setup change - the rig does not count it as one either.
 // `via` ('phone' or 'cam') limits it to stems with that input switched on;
@@ -366,7 +401,7 @@ function rotateArmedBy(d, via, only) {
 // Placing an unarmed stem does nothing audible (it stays parked at centre),
 // which read as a broken dial - say why once per drag.
 function hintIfParked(stem) {
-  if (!selectedStems.has(stem)) toast(stem.toUpperCase() + ' is unarmed, so it stays at centre - tap ARM to hear it where you put it.', 3600);
+  if (!inScene() && !selectedStems.has(stem)) toast(stem.toUpperCase() + ' is unarmed, so it stays at centre - tap ARM to hear it where you put it.', 3600);
 }
 
 function bindKnob(el, stem) {
@@ -389,12 +424,12 @@ function bindKnob(el, stem) {
       active = true; dragging = stem;
       hintIfParked(stem);
     }
-    placeStem(stem, angleAt(ev));
+    dragStem(stem, angleAt(ev));
   });
   const end = () => { if (id !== null) { try { el.releasePointerCapture(id); } catch (e) {} } id = null; active = false; dragging = null; };
   // A tap without a drag places the stem where the tap landed.
   el.addEventListener('pointerup', (ev) => {
-    if (id !== null && !active) { placeStem(stem, angleAt(ev)); hintIfParked(stem); buzz(10); }
+    if (id !== null && !active) { dragStem(stem, angleAt(ev)); hintIfParked(stem); buzz(10); }
     end();
   });
   el.addEventListener('pointercancel', end);
@@ -406,7 +441,7 @@ function bindKnob(el, stem) {
     else if (ev.key === 'Home') { ev.preventDefault(); centerStem(stem); return; }
     else return;
     ev.preventDefault();
-    placeStem(stem, motion.stems[stem].effective + d);
+    dragStem(stem, motion.stems[stem].effective + d);
   });
 }
 
@@ -462,6 +497,7 @@ function setControl(stem, to) {   // 'phone' | 'cam' | 'spatial' | null
 // by that much, so phone, FFT and preset motion carry on around the new front instead of being
 // dropped; the phone offset is left alone. An unarmed stem sits at its reference point.
 function centerStem(stem) {
+  if (inScene()) { dragStem(stem, 0); buzz(15); return; }
   const m = motion.stems[stem];
   const here = selectedStems.has(stem) ? m.effective : wrap180(base[stem] + m.params.base);
   motion.setParam(stem, 'base', Math.round(wrap180(m.params.base - here)));
@@ -633,6 +669,14 @@ beatNudgeEl.addEventListener('input', () => {
 
 // What the Beat steps block says about the song's analysis and the chosen source.
 function beatsHintText(st) {
+  const live = engine.liveMotion('mix');
+  if (live) {
+    const name = st.beatSrc >= ALL_STEMS.length ? 'mix' : ALL_STEMS[st.beatSrc], src = name === 'mix' ? name : engine.heardSource(st.beatSrc);
+    const heard = name === 'mix' ? 'the mix' : src, note = src !== name ? ' (live, ' + name + ' is part of ' + src + ')' : '';
+    if (st.beatFollow === 1) { const n = live.hits(src)[st.beatSense]; return (n ? n + ' peaks in ' + heard + ' in the last 10 seconds, heard live' : 'No peaks heard in ' + heard + ' yet') + note; }
+    const b = live.beat(live.at(engine.ctx.currentTime));
+    return (b.bpm ? b.bpm.toFixed(1) + ' BPM, heard live · ' + Math.round(b.confidence * 100) + '% sure' : 'Listening for the beat: it needs a few seconds of music') + note;
+  }
   const entry = engine.song ? engine.beatsOf() : null;
   if (!entry) return 'Load a song to find its beats.';
   if (entry.status === 'analysing') return 'Analysing this song for beats (' + entry.progress + '%)...';
@@ -686,7 +730,7 @@ spatialBaseEl.addEventListener('input', () => {
   const stem = activeSpatialStem;
   if (!stem) return;
   $('spatialBaseOut').textContent = Math.round(Number(spatialBaseEl.value)) + '°';
-  placeStem(stem, Number(spatialBaseEl.value));
+  dragStem(stem, Number(spatialBaseEl.value));
 });
 
 // The PHONE / CAM / SPATIAL buttons on a stem card: every press turns that mode on or off for the
@@ -715,7 +759,9 @@ $('spatialCloseBtn').addEventListener('click', () => { if (activeSpatialStem) op
 // narrower desktop, a bottom sheet on a phone) so they open beside the cards
 // instead of under all of them.
 function syncSideCol() {
-  const open = activeSpatialStem !== null || activeLedStem !== null || activeExtStem !== null || activeFxStem !== null;
+  const stemPanel = activeSpatialStem !== null || activeLedStem !== null || activeExtStem !== null || activeFxStem !== null || synthOpen();
+  if (stemPanel && sepOpen) { sepOpen = false; $('sepPanel').hidden = true; }   // one of them was just opened: it takes Live separate's place
+  const open = stemPanel || sepOpen;
   $('sideCol').hidden = !open;
   $('app').classList.toggle('has-side', open);
   if (typeof railSync === 'function') railSync();
@@ -725,6 +771,9 @@ function syncSideCol() {
 // shaping the stem's motion is highlighted: an FFT or preset source with no
 // weight in the blend shows "Off", and the rows that only matter for it
 // (audio source, rate) are hidden until it is on.
+function hideUnusedInputs(row) {   // an input stem that is not in the window is offered as a source only while it is the one in use
+  for (const b of row.children) { const s = ALL_STEMS[b.dataset.value]; if (s) b.hidden = IS_INPUT.has(s) && !inputAdded[s] && !b.classList.contains('active'); }
+}
 function refreshSpatialRows() {
   if (!activeSpatialStem) return;
   const st = spatial[activeSpatialStem];
@@ -740,6 +789,7 @@ function refreshSpatialRows() {
   presetSection.hidden = fftOn && !presetOn;  // FFT only: no preset motion settings
   setSegActive(fftModeRow, fftOn ? st.fftMode : -1);
   setSegActive(fftSrcRow, fftOn && st.fftMode === 6 ? st.beatSrc : st.fftSrc);
+  hideUnusedInputs(fftSrcRow);
   fftMixBtn.hidden = !(fftOn && st.fftMode === 6);
   setSegActive(presetModeRow, st.presetMode >= 0.5 ? 1 : 0);
   const levelMode = st.smoothingMode === 1 || st.smoothingMode === 2;
@@ -759,7 +809,7 @@ function refreshSpatialRows() {
     setSegActive(beatFollowRow, st.beatFollow);
     setSegActive(beatSenseRow, st.beatSense);
     beatSenseBlock.hidden = st.beatFollow !== 1;
-    if (document.activeElement !== beatNudgeEl) beatNudgeEl.value = st.beatNudge;
+    if (!beingTouched(beatNudgeEl)) beatNudgeEl.value = st.beatNudge;
     beatNudgeOutEl.textContent = st.beatNudge + ' ms';
     beatsHintEl.textContent = beatsHintText(st);
   }
@@ -779,11 +829,11 @@ function refreshSpatialPanel() {
   const st = spatial[activeSpatialStem];
   refreshSpatialRows();
   const fw = fftWeight(st), pw = presetWeight(st), mix = fw + pw > 0 ? pw / (fw + pw) : 0.5;   // share of the preset in the FFT/preset mix
-  if (document.activeElement !== ts2El) ts2El.value = mix;
+  if (!beingTouched(ts2El)) ts2El.value = mix;
   $('ts2Out').textContent = mix.toFixed(2);
   presetRateEl.value = st.presetRate; $('presetRateOut').textContent = st.presetRate.toFixed(2);
   const pos = Math.round(wrap180(base[activeSpatialStem] + st.base));
-  if (document.activeElement !== spatialBaseEl) spatialBaseEl.value = pos;
+  if (!beingTouched(spatialBaseEl)) spatialBaseEl.value = pos;
   $('spatialBaseOut').textContent = pos + '°';
   smoothingSliderEl.value = st.smoothing; $('smoothingOut').textContent = st.smoothing.toFixed(2);
   refreshEventRows();
@@ -840,9 +890,9 @@ function refreshEventRows() {
   $('evRoomRow').hidden = !(st.evCues & SSEvents.CUE_BIT.doppler);
   $('evCuesHint').textContent = evCuesHintText(st);
   $('evCuesHint').hidden = !$('evCuesHint').textContent;
-  if (document.activeElement !== evSenseEl) evSenseEl.value = st.evSense;
-  if (document.activeElement !== evSpeedEl) evSpeedEl.value = st.evSpeed;
-  if (document.activeElement !== evRoomEl) evRoomEl.value = st.evRoom;
+  if (!beingTouched(evSenseEl)) evSenseEl.value = st.evSense;
+  if (!beingTouched(evSpeedEl)) evSpeedEl.value = st.evSpeed;
+  if (!beingTouched(evRoomEl)) evRoomEl.value = st.evRoom;
   $('evSenseOut').textContent = Math.round(st.evSense * 100) + '%';
   $('evSpeedOut').textContent = st.evSpeed.toFixed(2) + '×';
   $('evRoomOut').textContent = st.evRoom + ' m';
@@ -987,7 +1037,6 @@ for (const [el, param] of [[fxBandLoEl, 'bandLo'], [fxBandHiEl, 'bandHi']]) {
     refreshFxPanel();
   });
 }
-const BAND_BUSY_WEB = (el) => document.activeElement === el;
 bindSegRow(fxBandListenRow, (v) => { if (activeFxStem) { sendFx(activeFxStem, 'bandListen', v); refreshFxPanel(); } });
 // What the band holds, in words, and a warning when it is too low or too narrow to carry much.
 function bandHint(st) {
@@ -1003,8 +1052,8 @@ function refreshFxBand(st) {
   const k = SSEffects.BAND_PRESETS.findIndex((b) => b.lo === st.bandLo && b.hi === st.bandHi);
   fxBandRow.querySelectorAll('.seg-btn').forEach((b) => b.classList.toggle('active', Number(b.dataset.value) === (!st.bandOn ? -1 : k >= 0 ? k : -2)));   // -2: a custom band, no button lit
   $('fxBandBlock').hidden = !st.bandOn;
-  if (!BAND_BUSY_WEB(fxBandLoEl)) fxBandLoEl.value = bandPos(st.bandLo);
-  if (!BAND_BUSY_WEB(fxBandHiEl)) fxBandHiEl.value = bandPos(st.bandHi);
+  if (!beingTouched(fxBandLoEl)) fxBandLoEl.value = bandPos(st.bandLo);
+  if (!beingTouched(fxBandHiEl)) fxBandHiEl.value = bandPos(st.bandHi);
   $('fxBandLoOut').textContent = fmtHz(st.bandLo);
   $('fxBandHiOut').textContent = fmtHz(st.bandHi);
 }
@@ -1080,9 +1129,9 @@ function refreshFxPanel() {
   refreshFxBand(st);
   setSegActive(fxCtlRow, st.ctl || 'none');
   $('fxCtlHint').textContent = FX_CTL_HINT[st.ctl || 'none'];
-  if (document.activeElement !== fxMixEl) fxMixEl.value = st.fxMix;
+  if (!beingTouched(fxMixEl)) fxMixEl.value = st.fxMix;
   $('fxMixOut').textContent = Math.round(st.fxMix * 100) + '%';
-  if (document.activeElement !== fxBaseEl) fxBaseEl.value = Math.round(st.base);
+  if (!beingTouched(fxBaseEl)) fxBaseEl.value = Math.round(st.base);
   $('fxBaseOut').textContent = Math.round(st.base) + '°';
   $('fxSecSpatial').hidden = st.ctl !== 'spatial';
   const fftOn = fftWeight(st) > W_ON, presetOn = presetWeight(st) > W_ON;
@@ -1093,17 +1142,18 @@ function refreshFxPanel() {
   $('fxPresetRateBlock').hidden = !presetOn;
   setSegActive(fxFftModeRow, fftOn ? st.fftMode : -1);
   setSegActive(fxFftSrcRow, fftOn && st.fftMode === 6 ? st.beatSrc : st.fftSrc);
+  hideUnusedInputs(fxFftSrcRow);
   fxMixBtn.hidden = !(fftOn && st.fftMode === 6);
   setSegActive(fxPresetModeRow, st.presetMode);
   const fw = fftWeight(st), pw = presetWeight(st), share = fw + pw > 0 ? pw / (fw + pw) : 0.5;
-  if (document.activeElement !== fxTs2El) fxTs2El.value = share;
+  if (!beingTouched(fxTs2El)) fxTs2El.value = share;
   $('fxTs2Out').textContent = share.toFixed(2);
-  if (document.activeElement !== fxPresetRateEl) fxPresetRateEl.value = st.presetRate;
+  if (!beingTouched(fxPresetRateEl)) fxPresetRateEl.value = st.presetRate;
   $('fxPresetRateOut').textContent = st.presetRate.toFixed(2);
   const levelMode = st.smoothingMode === 1 || st.smoothingMode === 2;
   setSegActive(fxSmoothingModeRow, st.smoothingMode);
   $('fxSmoothingLabel').textContent = levelMode ? 'Max' : 'Amount';
-  if (document.activeElement !== fxSmoothingEl) fxSmoothingEl.value = st.smoothing;
+  if (!beingTouched(fxSmoothingEl)) fxSmoothingEl.value = st.smoothing;
   $('fxSmoothingOut').textContent = st.smoothing.toFixed(2);
   $('fxSmoothingHint').hidden = !levelMode;
   if (levelMode) $('fxSmoothingHint').textContent = (st.smoothingMode === 1 ? 'Quiet = smooth glide, loud = up to Max.' : 'Loud = smooth glide, quiet = up to Max.') + ' Now ' + motion.fx[stem].smoothingNow.toFixed(2) + '.';
@@ -1112,7 +1162,7 @@ function refreshFxPanel() {
   if (beatsOn) {
     for (const param in fxBeatRows) setSegActive(fxBeatRows[param], st[param]);
     $('fxBeatSenseBlock').hidden = st.beatFollow !== 1;
-    if (document.activeElement !== fxBeatNudgeEl) fxBeatNudgeEl.value = st.beatNudge;
+    if (!beingTouched(fxBeatNudgeEl)) fxBeatNudgeEl.value = st.beatNudge;
     $('fxBeatNudgeOut').textContent = st.beatNudge + ' ms';
   }
   refreshFxNow();
@@ -1175,26 +1225,28 @@ function captureSetup(name) {
   return setup;
 }
 
-function applySetup(setup) {
+// fade: seconds to get there from what is heard now (0 = at once).
+function applySetup(setup, fade = 0) {
   setup = SSSetups.normalise(setup);
+  motion.glide(fade);
+  engine.setLevels(setup.stems, fade);
   motion.restore(setup.spatial);
   for (const s of ALL_STEMS) {
     phone[s] = 0; motion.setPhone(s, 0);
     azim[s] = wrap180(base[s] + setup.spatial[s].base);
     const st = setup.stems[s];
-    volume[s] = st.volume; engine.setVolume(s, st.volume);
+    volume[s] = st.volume;
     if (st.muted) mutedStems.add(s); else mutedStems.delete(s);
-    engine.setMuted(s, st.muted);
     if (st.armed) selectedStems.add(s); else selectedStems.delete(s);
     motion.setArmed(s, st.armed);
   }
   updateStemLabel(); refreshCards(); refreshSpatialPanel(); requestRadar();
 }
 
-function applyPreset(n) {
+function applyPreset(n, fade = 0) {
   let setup = SSSetups.readPreset(setupStore, n);
   if (!setup) { n = 0; setup = SSSetups.readPreset(setupStore, 0); }
-  applySetup(setup);
+  applySetup(setup, fade);
   loaded = { source: 'preset', n, modified: false };
   renderPresetPanel();
 }
@@ -1251,7 +1303,7 @@ presetSel.addEventListener('change', () => {
   const n = Number(presetSel.value);
   presetSel.blur();
   if (!unsavedOk()) { renderPresetPanel(); return; }
-  applyPreset(n);
+  applyPreset(n, motion.perf.fade);          // the Perform screen's "fade"
   flashPresetHint('Loaded preset ' + n + '.');
 });
 $('presetNewBtn').addEventListener('click', () => {
@@ -1346,216 +1398,127 @@ let radarPending = false;
 function requestRadar() {
   if (radarPending) return;
   radarPending = true;
-  requestAnimationFrame(() => { radarPending = false; drawRadar(); refreshPointers(); refreshMeters(); });
+  requestAnimationFrame(() => { radarPending = false; drawRadar(); refreshPointers(); refreshMeters(); if (sepOpen && sep.on) refreshSepStems(); });
 }
 
-// Stem labels, laid out so that stems sharing a spot (every stem parks at 0
-// deg after Arm None) do not print on top of each other. Each label gets its
-// natural spot beside its dot; labels whose boxes collide are merged into a
-// group, drawn as a vertical list at the sides of the ring or as one
-// coloured line (two if it would not fit) at the front and back, where
-// there is width but no height to spare.
-// Label metrics for 11px bold, measured with getBBox: 5.7-6.3 units per
-// character (6.4 keeps a margin); the line box runs from 11.6 above the
-// baseline to 2.9 below it.
-const LABEL_CHAR_W = 6.4, LABEL_H = 14.6, LABEL_R = RING + 22;
-const DEG_RAD = Math.PI / 180;
-const labelText = (stem, a) => stem.toUpperCase() + ' ' + Math.round(a) + '°';
-const boxesHit = (p, q) => p[0] < q[2] && q[0] < p[2] && p[1] < q[3] && q[1] < p[3];
-
-function lineBox(line) {
-  const w = line.spans.reduce((n, s) => n + s.text.length, 0) * LABEL_CHAR_W;
-  const x0 = line.anchor === 'start' ? line.x : line.anchor === 'end' ? line.x - w : line.x - w / 2;
-  return [x0 - 1, line.y - 11.6, x0 + w + 1, line.y + 2.9];
-}
-
-// Lines for one group of { stem, a }: a lone stem sits beside its dot as
-// before; a crowd becomes a list (sides) or one or two lines (front/back).
-function layoutGroup(g) {
-  const span = (l, text) => ({ stem: l.stem, text });
-  if (g.length === 1) {
-    const { stem, a } = g[0];
-    const [lx, ly] = polar(a, LABEL_R);
-    const near = Math.abs(wrap180(a)) < 8 || Math.abs(Math.abs(wrap180(a)) - 180) < 8;
-    const anchor = near ? 'middle' : (Math.sin(a * DEG_RAD) >= 0 ? 'start' : 'end');
-    return [{ x: lx, y: ly + 4, anchor, spans: [span(g[0], labelText(stem, a))] }];
+// The radar's shapes are made once, a group per stem in stem order and the labels above them all, and then
+// only changed (setAttr / showEl): it used to be emptied and rebuilt 20 times a second. The rig page does the same.
+const radarEls = {};
+let radarLabelLayer = null;
+const radarLabels = [];
+function buildRadar() {
+  stemLayer.textContent = '';
+  for (const stem of ALL_STEMS) {
+    const R = { g: svgEl('g', {}) };
+    R.arc = svgEl('path', { class: 'width-arc' });
+    R.dot = svgEl('circle', { class: 'stem-dot' });
+    R.ring = svgEl('circle', { class: 'sel-ring', r: 11 });
+    R.ghostLine = svgEl('line', { class: 'ev-ghost-line' });
+    R.ghost = svgEl('circle', { class: 'ev-ghost' });
+    R.ghostTag = svgEl('text', { class: 'ev-ghost-tag', 'text-anchor': 'middle' });
+    for (const k of ['arc', 'dot', 'ring', 'ghostLine', 'ghost', 'ghostTag']) { showEl(R[k], false); R.g.appendChild(R[k]); }
+    showEl(R.g, false);
+    stemLayer.appendChild(R.g);
+    radarEls[stem] = R;
   }
-  // Circular mean of the group's angles.
-  let sx = 0, sy = 0;
-  for (const l of g) { sx += Math.sin(l.a * DEG_RAD); sy += Math.cos(l.a * DEG_RAD); }
-  const m = Math.atan2(sx, sy) / DEG_RAD;
-  const [mx, my] = polar(m, LABEL_R);
-  if (Math.abs(Math.sin(m * DEG_RAD)) > 0.55) {
-    // A list reading top to bottom in the same order as the dots, kept
-    // inside the drawing.
-    const sorted = g.slice().sort((p, q) => polar(p.a, RING)[1] - polar(q.a, RING)[1]);
-    const anchor = Math.sin(m * DEG_RAD) >= 0 ? 'start' : 'end';
-    let top = my + 4 - (sorted.length - 1) * LABEL_H / 2;
-    top = Math.max(12, Math.min(top, 296 - (sorted.length - 1) * LABEL_H));
-    return sorted.map((l, i) => ({ x: mx, y: top + i * LABEL_H, anchor, spans: [span(l, labelText(l.stem, l.a))] }));
-  }
-  // Front or back: left to right in the same order as the dots, with one
-  // shared degree reading when they all sit at the same angle.
-  const sorted = g.slice().sort((p, q) => polar(p.a, RING)[0] - polar(q.a, RING)[0]);
-  const same = sorted.every(l => Math.round(l.a) === Math.round(sorted[0].a));
-  const perLine = (sorted.length > 3 && !same) ? Math.ceil(sorted.length / 2) : sorted.length;
-  const rows = [];
-  for (let i = 0; i < sorted.length; i += perLine) rows.push(sorted.slice(i, i + perLine));
-  // Front groups grow upward from the ring, back groups downward.
-  const front = Math.cos(m * DEG_RAD) >= 0;
-  const y0 = my + 4 + (front ? -(rows.length - 1) * LABEL_H : 0);
-  return rows.map((row, r) => ({
-    x: mx, y: y0 + r * LABEL_H, anchor: 'middle',
-    spans: row.map((l, i) => span(l, (i ? '  ' : '') + (same
-      ? l.stem.toUpperCase() + (r === rows.length - 1 && i === row.length - 1 ? ' ' + Math.round(l.a) + '°' : '')
-      : labelText(l.stem, l.a)))),
-  }));
+  radarLabelLayer = svgEl('g', {});
+  stemLayer.appendChild(radarLabelLayer);
 }
 
-// Start with every stem on its own; while any two groups' lines touch,
-// merge them and lay the merged group out again.
-function layoutLabels(items) {
-  let groups = items.map(it => [it]);
-  for (;;) {
-    const laid = groups.map(layoutGroup);
-    const boxes = laid.map(lines => lines.map(lineBox));
-    let hit = null;
-    for (let i = 0; i < boxes.length && !hit; i++) for (let j = i + 1; j < boxes.length && !hit; j++) {
-      if (boxes[i].some(p => boxes[j].some(q => boxesHit(p, q)))) hit = [i, j];
-    }
-    if (!hit) return laid;
-    groups[hit[0]] = groups[hit[0]].concat(groups[hit[1]]);
-    groups.splice(hit[1], 1);
-  }
-}
-
+// Names that would print on top of each other share a line or a list (js/radar.js).
 function drawLabels(items) {
-  for (const lines of layoutLabels(items)) for (const line of lines) {
-    const t = svgEl('text', { class: 'stem-label', x: line.x, y: line.y, 'text-anchor': line.anchor });
-    for (const s of line.spans) {
+  const lines = SSRadar.labels(items, { cx: CX, cy: CY, ring: RING, width: 396 });
+  lines.forEach((line, i) => {
+    let t = radarLabels[i];
+    if (!t) { t = svgEl('text', { class: 'stem-label' }); radarLabelLayer.appendChild(t); radarLabels.push(t); }
+    showEl(t, true);
+    setAttr(t, 'x', line.x); setAttr(t, 'y', line.y); setAttr(t, 'text-anchor', line.anchor);
+    line.spans.forEach((s, j) => {
+      const ts = t.children[j] || t.appendChild(svgEl('tspan', {}));
       const muted = mutedStems.has(s.stem);
-      const ts = svgEl('tspan', { fill: muted ? '#777' : STEM_COLOR[s.stem], opacity: muted ? 0.3 : 1 });
-      ts.textContent = s.text;
-      t.appendChild(ts);
-    }
-    stemLayer.appendChild(t);
-  }
+      setAttr(ts, 'fill', muted ? '#777' : STEM_COLOR[s.stem]);
+      setAttr(ts, 'opacity', muted ? 0.3 : 1);
+      setText(ts, s.text);
+    });
+    while (t.children.length > line.spans.length) t.lastChild.remove();
+  });
+  for (let i = lines.length; i < radarLabels.length; i++) showEl(radarLabels[i], false);
 }
 
 function drawRadar() {
-  stemLayer.textContent = '';
+  if (!radarLabelLayer) buildRadar();
   const labelItems = [];
   for (const stem of ALL_STEMS) {
-    if (!stemShown(stem)) continue;
+    const R = radarEls[stem];
+    const on = stemShown(stem);
+    showEl(R.g, on);
+    if (!on) continue;
     // Where the stem actually is, motion and smoothing included.
     const a = motion.stems[stem].effective;
     const w = widthDeg[stem] || 0;
     const muted = mutedStems.has(stem);
     const colour = muted ? '#777' : STEM_COLOR[stem];
     const alpha = muted ? 0.3 : 1;
+    showEl(R.arc, w >= 2);
     if (w >= 2) {
       const [x1, y1] = polar(a - w / 2, RING);
       const [x2, y2] = polar(a + w / 2, RING);
-      stemLayer.appendChild(svgEl('path', {
-        class: 'width-arc', stroke: colour, opacity: muted ? 0.15 : 0.45,
-        d: 'M ' + x1 + ' ' + y1 + ' A ' + RING + ' ' + RING + ' 0 ' + (w > 180 ? 1 : 0) + ' 1 ' + x2 + ' ' + y2,
-      }));
+      setAttr(R.arc, 'stroke', colour);
+      setAttr(R.arc, 'opacity', muted ? 0.15 : 0.45);
+      setAttr(R.arc, 'd', 'M ' + x1 + ' ' + y1 + ' A ' + RING + ' ' + RING + ' 0 ' + (w > 180 ? 1 : 0) + ' 1 ' + x2 + ' ' + y2);
     }
     const [dx, dy] = polar(a, RING);
-    stemLayer.appendChild(svgEl('circle', { class: 'stem-dot', cx: dx, cy: dy, r: muted ? 4 : 6, fill: colour, opacity: alpha }));
-    if (selectedStems.has(stem) && !muted) {
-      stemLayer.appendChild(svgEl('circle', { class: 'sel-ring', cx: dx, cy: dy, r: 11, stroke: colour }));
-    }
-    labelItems.push({ stem, a });
-    drawEventGhost(stem, a, colour);
+    for (const [k, v] of [['cx', dx], ['cy', dy], ['r', muted ? 4 : 6], ['fill', colour], ['opacity', alpha]]) setAttr(R.dot, k, v);
+    showEl(R.ring, selectedStems.has(stem) && !muted);
+    if (selectedStems.has(stem) && !muted) for (const [k, v] of [['cx', dx], ['cy', dy], ['stroke', colour]]) setAttr(R.ring, k, v);
+    labelItems.push({ stem, a, name: stem.toUpperCase(), short: SHORT_NAME[stem] });
+    drawEventGhost(stem, a, colour, R);
   }
   drawLabels(labelItems);
 }
 
 // A sound event in progress: a dashed ring where the stem is heard from (its distance as the
 // radius - 1 = the ring), tied to the dot, with what the event is. The rig page draws the same.
-function drawEventGhost(stem, a, colour) {
+function drawEventGhost(stem, a, colour, R) {
   const ev = motion.stems[stem].ev;
-  if (!ev || ev.w < 0.03) return;
-  const r = RING * Math.max(0.3, Math.min(1.55, ev.dist));
+  const on = !!ev && ev.w >= 0.03;
+  const r = on ? RING * Math.max(0.3, Math.min(1.55, ev.dist)) : RING;
+  showEl(R.ghostLine, on && Math.abs(r - RING) > 3);
+  showEl(R.ghost, on);
+  showEl(R.ghostTag, on && !!ev.label);
+  if (!on) return;
   const [gx, gy] = polar(a, r), [dx, dy] = polar(a, RING);
-  if (Math.abs(r - RING) > 3) stemLayer.appendChild(svgEl('line', { class: 'ev-ghost-line', x1: dx, y1: dy, x2: gx, y2: gy, stroke: colour }));
-  stemLayer.appendChild(svgEl('circle', { class: 'ev-ghost', cx: gx, cy: gy, r: ev.flash ? 13 : 9, stroke: colour, opacity: 0.4 + 0.6 * ev.w }));
+  if (Math.abs(r - RING) > 3) for (const [k, v] of [['x1', dx], ['y1', dy], ['x2', gx], ['y2', gy], ['stroke', colour]]) setAttr(R.ghostLine, k, v);
+  for (const [k, v] of [['cx', gx], ['cy', gy], ['r', ev.flash ? 13 : 9], ['stroke', colour], ['opacity', 0.4 + 0.6 * ev.w]]) setAttr(R.ghost, k, v);
   if (ev.label) {
-    const t = svgEl('text', { class: 'ev-ghost-tag', x: gx, y: gy - 14, 'text-anchor': 'middle', fill: colour });
-    t.textContent = ev.label.toUpperCase();
-    stemLayer.appendChild(t);
+    for (const [k, v] of [['x', gx], ['y', gy - 14], ['fill', colour]]) setAttr(R.ghostTag, k, v);
+    setText(R.ghostTag, ev.label.toUpperCase());
   }
 }
 
-// Drag a dot to place that stem. With a mouse, dragging empty space inside
-// the ring turns the whole armed group, like the rotate slider. On touch
-// only a dot starts a drag, so the radar (which fills a phone's first
-// screen) can still be used to scroll the page.
-const DOT_HIT = 20;
-let radarDrag = null;
-function radarPoint(ev) {
-  const pt = radar.createSVGPoint();
-  pt.x = ev.clientX; pt.y = ev.clientY;
-  return pt.matrixTransform(radar.getScreenCTM().inverse());
-}
-const angleOfPoint = (p) => wrap180(Math.atan2(p.x - CX, CY - p.y) * 180 / Math.PI);
-function stemAtPoint(p) {
-  let best = null, bestD = DOT_HIT;
-  for (const s of ALL_STEMS) {
-    if (mutedStems.has(s) || !stemShown(s)) continue;
-    const [x, y] = polar(motion.stems[s].effective, RING);
-    const d = Math.hypot(p.x - x, p.y - y);
-    if (d < bestD) { bestD = d; best = s; }
-  }
-  return best;
-}
-radar.addEventListener('pointerdown', (ev) => {
-  if (ev.button > 0) return;
-  const p = radarPoint(ev);
-  let target = stemAtPoint(p);
-  if (!target) {
-    const r = Math.hypot(p.x - CX, p.y - CY);
-    if (ev.pointerType === 'touch' || r > 122 || r < 14 || !selectedStems.size) return;
-    target = 'group';
-  }
-  radarDrag = { id: ev.pointerId, target, lastAz: angleOfPoint(p) };
-  radar.setPointerCapture(ev.pointerId);
-  radar.classList.add('dragging');
-  if (target !== 'group') { dragging = target; hintIfParked(target); }
-  ev.preventDefault();
+SSRadar.drag(radar, {
+  cx: CX, cy: CY, ring: RING,
+  dots: () => ALL_STEMS.filter((s) => stemShown(s) && !mutedStems.has(s)).map((s) => ({ stem: s, a: motion.stems[s].effective })),
+  canTurn: () => selectedStems.size > 0,
+  start: (stem) => { dragging = stem; if (stem) hintIfParked(stem); },
+  place: (stem, az) => { azim[stem] = wrap180(az); dragStem(stem, az); },
+  turn: (deg) => { rotateArmedBy(deg); refreshCards(); requestRadar(); },
+  end: () => { dragging = null; },
 });
-radar.addEventListener('pointermove', (ev) => {
-  if (!radarDrag || ev.pointerId !== radarDrag.id) return;
-  const az = angleOfPoint(radarPoint(ev));
-  if (radarDrag.target === 'group') { rotateArmedBy(wrap180(az - radarDrag.lastAz)); refreshCards(); requestRadar(); }
-  else placeStem(radarDrag.target, Math.round(az));
-  radarDrag.lastAz = az;
-});
-const endRadarDrag = (ev) => {
-  if (!radarDrag || ev.pointerId !== radarDrag.id) return;
-  try { radar.releasePointerCapture(ev.pointerId); } catch (e) {}
-  radarDrag = null; dragging = null;
-  radar.classList.remove('dragging');
-};
-radar.addEventListener('pointerup', endRadarDrag);
-radar.addEventListener('pointercancel', endRadarDrag);
-// Touch: claim the gesture (no page scroll) only when it starts on a dot.
-radar.addEventListener('touchstart', (ev) => {
-  if (ev.touches.length === 1 && stemAtPoint(radarPoint(ev.touches[0]))) ev.preventDefault();
-}, { passive: false });
 
 // Redraw the radar, dial pointers and level meters at 20 Hz; the measured
 // level-driven smoothing value twice a second
 // while the panel shows them.
 let tickN = 0;
 motion.onTick = () => {
+  if (tickN % (perform.isOpen ? 2 : 10) === 0) { perform.state(motion.performStatus()); perform.refresh(); }
   if ((++tickN & 1) === 0) { requestRadar(); if (activeSpatialStem) refreshEventNow(); if (activeFxStem) refreshFxNow(); }
   if (tickN % 20 === 0 && activeSpatialStem) {
     const st = spatial[activeSpatialStem];
     if (st.smoothingMode) refreshSpatialRows();
   }
   if (tickN % 20 === 0 && activeFxStem && fxSt[activeFxStem].smoothingMode) refreshFxPanel();
+  if ((tickN & 1) === 0 && synthOpen()) synthUi.refresh();
 };
 
 /* ---------------- songs + playlist order ---------------- */
@@ -2281,14 +2244,20 @@ function formatTime(sec) {
   return m + ':' + String(s).padStart(2, '0');
 }
 
-function tickPosition() {
-  if (!seeking) {
+// About eight times a second, and only what changed: it used to write the bar and both times on every
+// animation frame for as long as the page was open, playing or not, which kept the browser laying the
+// whole page out 60 times a second. The rig page does the same.
+let positionShownAt = 0;
+function tickPosition(now) {
+  if (!seeking && now - positionShownAt >= 120) {
+    positionShownAt = now;
     const dur = engine.song ? engine.song.duration : 0;
     const shown = engine.position();
-    seekBar.max = dur > 0 ? dur : 1;
-    seekBar.value = shown;
-    posTimeEl.textContent = formatTime(shown);
-    durTimeEl.textContent = formatTime(dur);
+    const max = dur > 0 ? dur : 1;
+    if (Number(seekBar.max) !== max) seekBar.max = max;
+    if (Math.abs(Number(seekBar.value) - shown) >= 0.05) seekBar.value = shown;
+    setText(posTimeEl, formatTime(shown));
+    setText(durTimeEl, formatTime(dur));
   }
   requestAnimationFrame(tickPosition);
 }
@@ -2448,15 +2417,20 @@ bindSegRow($('panModeRow'), (v) => { engine.setPanMode(v); setSegActive($('panMo
 // the ticked stems (alone, off the panned speakers) and the sub every stem below 120 Hz.
 const OUTPUT_MODES = ['stereo', 'quad', '5.1'];
 const quadOutputRow = $('quadOutputRow'), lrSwapRow = $('lrSwapRow');
-const centreRow = $('centreRow'), subSlider = $('subSlider');
-const outputPrefs = Object.assign({ quad: false, lrSwap: false, mode: '', centre: [], subLevel: 0.5 }, pref('output', {}));
+const centreRow = $('centreRow'), subSlider = $('subSlider'), ambienceSlider = $('ambienceSlider');
+const outputPrefs = Object.assign({ quad: false, lrSwap: false, mode: '', centre: [], subLevel: 0.5, ambience: 0 }, pref('output', {}));
 if (!OUTPUT_MODES.includes(outputPrefs.mode)) outputPrefs.mode = outputPrefs.quad ? 'quad' : 'stereo';
 for (const s of outputPrefs.centre) engine.setCentre(s, true);
 engine.setSubLevel(outputPrefs.subLevel);
+engine.setAmbience(outputPrefs.ambience);
 function showOutput() {
   setSegActive(quadOutputRow, OUTPUT_MODES.indexOf(engine.output));
   setSegActive(lrSwapRow, engine.lrSwap ? 1 : 0);
   $('surroundPanel').hidden = engine.output !== '5.1';
+  // Ambience to rears: speakers only (the rig's 261, which the bridge holds at 0 for headphones).
+  $('ambienceRow').hidden = engine.output === 'stereo';
+  if (!beingTouched(ambienceSlider)) ambienceSlider.value = String(engine.ambience);
+  $('ambienceLabel').textContent = 'Ambience to rears ' + Math.round(engine.ambience * 100) + '%';
   const stems = ALL_STEMS.filter((s) => !IS_INPUT.has(s) || inputAdded[s]);
   const key = stems.join(',') + '|' + stems.filter((s) => engine.centre[s]).join(',');
   if (centreRow.dataset.key !== key) {
@@ -2471,7 +2445,7 @@ function showOutput() {
       centreRow.appendChild(b);
     }
   }
-  if (document.activeElement !== subSlider) subSlider.value = String(engine.subLevel);
+  if (!beingTouched(subSlider)) subSlider.value = String(engine.subLevel);
   $('subLabel').textContent = 'Sub ' + Math.round(engine.subLevel * 100) + '% \u2014 every stem below 120 Hz';
 }
 function setOutput(mode, quiet) {
@@ -2501,6 +2475,11 @@ centreRow.addEventListener('click', (ev) => {
 subSlider.addEventListener('input', () => {
   engine.setSubLevel(Number(subSlider.value));
   outputPrefs.subLevel = engine.subLevel; setPref('output', outputPrefs);
+  showOutput();
+});
+ambienceSlider.addEventListener('input', () => {
+  engine.setAmbience(Number(ambienceSlider.value));
+  outputPrefs.ambience = engine.ambience; setPref('output', outputPrefs);
   showOutput();
 });
 bindSegRow(lrSwapRow, (v) => {
@@ -2564,7 +2543,7 @@ function renderStripEditor() {
     card.appendChild(head);
     const grid = document.createElement('div');
     grid.className = 'strip-grid';
-    const field = (label, el) => { const l = document.createElement('label'); l.textContent = label; grid.append(l, el); };
+    const field = (label, el) => { const l = document.createElement('label'); l.textContent = label; (el.matches('input, select') ? el : el.querySelector('input')).setAttribute('aria-label', label); grid.append(l, el); };
     const input = (key, type, ph) => {
       const i = document.createElement('input');
       i.type = type; i.value = strip[key]; if (ph) i.placeholder = ph;
@@ -2658,23 +2637,38 @@ const extPanel = $('extPanel'), extPairRow = $('extPairRow'), extGainEl = $('ext
 const addStemBtn = $('addStemBtn');
 let extGainTouched = 0;
 
-// Turn a saved choice into a running input (needs the tap that started audio, or any other tap).
-async function applyLive(stem, quiet) {
+// Turn a saved choice into a running input (needs the tap that started audio, or any other tap). One that
+// cannot be opened leaves what was playing as it was.
+const liveApplied = {};
+async function applyLive(stem, quiet, fresh) {
   const l = liveSettings[stem];
   try {
-    const r = await engine.setLive(stem, { deviceId: l.deviceId, pair: l.pair, gain: l.gain });
+    const r = await engine.setLive(stem, { deviceId: l.deviceId, pair: l.pair, gain: l.gain, fresh: !!fresh });
+    liveApplied[stem] = { deviceId: l.deviceId, label: l.label, pair: l.pair };
     if (l.pair && r.channels && 2 * (l.pair - 1) >= r.channels) toast(stemTitle(stem) + ': that device has only ' + r.channels + ' channel' + (r.channels > 1 ? 's' : '') + ' - using the first.', 4200);
     return true;
   } catch (e) {
-    l.pair = 0;
+    if (engine.live[stem]) Object.assign(l, liveApplied[stem]); else l.pair = 0;
     saveLive();
     if (!quiet) toast('Could not open the input: ' + (e.message || e.name), 5000);
     return false;
   } finally { refreshCards(); refreshExtPanel(); }
 }
 async function restoreLiveInputs() {
-  for (const s of ALL_STEMS) if (liveSettings[s].pair) await applyLive(s, true);
+  for (const s of ALL_STEMS) {
+    if (!liveSettings[s].pair) continue;
+    // A shared tab or screen has to be picked again by hand: the browser asks every time.
+    if (liveSettings[s].deviceId === engine.systemAudioId || liveSettings[s].deviceId === engine.tabAudioId) { liveSettings[s].pair = 0; saveLive(); continue; }
+    await applyLive(s, true);
+  }
 }
+engine.onInputEnded = (deviceId, stems, separated) => {
+  for (const s of stems) if (liveSettings[s]) liveSettings[s].pair = 0;
+  saveLive(); refreshCards(); refreshExtPanel();
+  if (separated) { sepEnded(); toast((deviceId === engine.tabAudioId ? 'Tab sharing stopped' : 'The input went away') + ' - Live separate is off.', 4000); }
+  else if (stems.length) toast((deviceId === engine.tabAudioId ? 'Tab sharing stopped' : deviceId === engine.systemAudioId ? 'Screen sharing stopped' : 'The input went away')
+    + ' - ' + stems.map(stemTitle).join(', ') + ' off.', 4000);
+};
 
 async function fillDevices() {
   const list = await engine.inputDevices().catch(() => []);
@@ -2683,6 +2677,9 @@ async function fillDevices() {
   const def = document.createElement('option');
   def.value = ''; def.textContent = 'Default input';
   extDeviceEl.appendChild(def);
+  const tab = document.createElement('option');
+  tab.value = engine.tabAudioId; tab.textContent = 'A browser tab (a video: heard only from this stem)';
+  extDeviceEl.appendChild(tab);
   const sys = document.createElement('option');
   sys.value = engine.systemAudioId; sys.textContent = 'System audio (share a screen or tab)';
   extDeviceEl.appendChild(sys);
@@ -2715,9 +2712,16 @@ function refreshExtPanel() {
   $('extGainOut').textContent = Math.round(l.gain * 100) + '%';
   if ([...extDeviceEl.options].some((o) => o.value === l.deviceId)) extDeviceEl.value = l.deviceId;
   $('extRemoveBlock').hidden = !IS_INPUT.has(activeExtStem);
+  refreshOnline();
   const e = engine.live[activeExtStem];
+  const isTab = l.deviceId === engine.tabAudioId;
+  $('extTabBtn').textContent = e && isTab ? 'Pick another tab' : 'Video in a browser tab';
+  $('extTabBtn').classList.toggle('active', !!(e && isTab));
   extHint.textContent = !navigator.mediaDevices ? 'This browser cannot open audio inputs here: it needs an https:// page (or localhost).'
-    : e ? 'On. If it sounds doubled or echoes, use headphones.' : l.pair ? 'Starting...' : 'Off - pick the channels of the input to use.';
+    : e && isTab ? 'On: the tab plays only through this stem (its own sound is muted while shared). Expect the sound about a tenth of a second behind the picture. Stop with None, or "Stop sharing" in the browser bar.'
+    : e ? 'On. If it sounds doubled or echoes, use headphones.' : l.pair ? 'Starting...'
+    : isTab ? 'Off - press "Video in a browser tab", pick the tab and keep "Also share tab audio" ticked.'
+    : 'Off - pick the channels of the input to use.';
 }
 bindSegRow(extPairRow, async (v) => {
   if (!activeExtStem) return;
@@ -2734,8 +2738,18 @@ extDeviceEl.addEventListener('change', async () => {
   const l = liveSettings[activeExtStem];
   l.deviceId = extDeviceEl.value;
   l.label = extDeviceEl.selectedOptions[0].textContent;
-  saveLive();
+  if (l.deviceId === engine.tabAudioId && !l.pair) l.pair = 1;   // a tab is stereo: start it straight away
+  saveLive(); refreshExtPanel();
   if (l.pair) await applyLive(activeExtStem);
+});
+// One press for a video playing in another tab: the tab picker, channels 1-2, the tab's own sound muted.
+$('extTabBtn').addEventListener('click', async () => {
+  if (!activeExtStem) return;
+  const l = liveSettings[activeExtStem];
+  Object.assign(l, { deviceId: engine.tabAudioId, pair: 1, label: 'A browser tab' });
+  saveLive(); refreshExtPanel();
+  await applyLive(activeExtStem, false, true);
+  buzz(15);
 });
 extGainEl.addEventListener('input', () => {
   extGainTouched = Date.now();
@@ -2745,28 +2759,475 @@ extGainEl.addEventListener('input', () => {
   saveLive(); refreshExtPanel();
 });
 $('extCloseBtn').addEventListener('click', () => { if (activeExtStem) openExtPanel(activeExtStem); });
+$('extInstBtn').addEventListener('click', () => { const stem = activeExtStem; if (stem) { openExtPanel(stem); openSynthPanel(stem); } });
 $('extRemoveBtn').addEventListener('click', async () => {
   const stem = activeExtStem;
   if (!stem) return;
   openExtPanel(stem);
   liveSettings[stem].pair = 0;
+  engine.playOnline(stem, false);
   inputAdded[stem] = false; showOutput();
+  instruments.shownChanged(stem);
   saveLive();
   await engine.setLive(stem, { pair: 0 }).catch(() => {});
   refreshAddStem(); refreshCards(); requestRadar(); updateStemLabel();
 });
 function refreshAddStem() { addStemBtn.hidden = !INPUT_STEMS.some((s) => !inputAdded[s]); }
-addStemBtn.addEventListener('click', () => {
+// The next input stem, put in the window; '' when all are.
+function addInputStem() {
   const stem = INPUT_STEMS.find((s) => !inputAdded[s]);
-  if (!stem) return;
+  if (!stem) return '';
   inputAdded[stem] = true; showOutput();
   if (!liveSettings[stem].pair) liveSettings[stem].pair = 0;
   saveLive();
+  instruments.shownChanged(stem);
   refreshAddStem(); refreshCards(); requestRadar(); updateStemLabel();
-  openExtPanel(stem);
   buzz(15);
-});
+  return stem;
+}
+addStemBtn.addEventListener('click', () => { const stem = addInputStem(); if (stem) openExtPanel(stem); });
 refreshAddStem();
+
+/* ---------------- Instruments (js/synth.js + js/synthweb.js, panel js/synthui.js - the rig page's same file) ---------------- */
+
+instruments = SSSynthWeb.create({
+  engine, motion,
+  shown: (stem) => !!inputAdded[stem],
+  byPhone: (stem) => ctl[stem] === 'phone',
+  saved: pref('instruments', null),
+  save: (v) => setPref('instruments', v),
+  changed: () => { if (synthOpen()) synthSoon(); },
+});
+engine.instrument = (stem) => instruments.sounding(stem);
+motion.instruments = instruments;
+synthUi = SSSynthUI.create({
+  stems: () => INPUT_STEMS.filter((s) => inputAdded[s]).map((s) => ({ name: s, title: stemTitle(s), colour: STEM_COLOR[s] })),
+  add: addInputStem,
+  state: () => instruments.status(), now: () => instruments.now(), midi: () => instruments.midiStatus(),
+  send: (m) => { instruments.handle(m, 'panel'); if (m.param === 'inst') refreshCards(); },
+  delay: () => null,
+  warning: (stem) => (engine.silent(stem) ? stemTitle(stem) + ' is muted.' : volume[stem] === 0 ? 'The fader of ' + stemTitle(stem) + ' is all the way down.' : ''),
+  phones: 'Set this stem to PHONE and arm it: the phone that turns it also sends how it is tilted.',
+  opened: () => { syncSideCol(); refreshCards(); },
+});
+$('sideCol').appendChild(synthUi.el);
+function synthOpen() { return !!synthUi && synthUi.stem !== null; }
+let synthDue = false;
+function synthSoon() { if (!synthDue) { synthDue = true; requestAnimationFrame(() => { synthDue = false; synthUi.refresh(); }); } }
+// Every press on the same stem's button opens or closes it, like the other panels; the External input and LED
+// panels make room for it, Motion control and Effects stay beside it.
+function openSynthPanel(stem) {
+  if (synthOpen() && (!stem || synthUi.stem === stem)) { synthUi.close(); return; }
+  if (activeExtStem) openExtPanel(activeExtStem);
+  if (activeLedStem) openLedPanel(activeLedStem);
+  synthUi.open(stem);
+}
+// A phone's tilt and roll, for the stems it moves: set to Phone, armed, and (a paired phone) among its own.
+function tiltStems(only) { return INPUT_STEMS.filter((s) => instruments.usesTilt(s) && ctl[s] === 'phone' && selectedStems.has(s) && (!only || only.includes(s))); }
+function applyTilt(a, only) { const stem = tiltStems(only); if (stem.length) instruments.tilt({ stem, tilt: a.tilt, roll: a.roll }); }
+
+// Online audio (input stems only, like the rig): the SpatialStage Helper downloads the link with yt-dlp
+// on this PC, the page decodes it and plays it into the stem on its own Play / Stop. The link, title,
+// loop and level are kept in the browser; the audio is not, so after a reload Load fetches it again.
+const onlineSettings = {};   // input stem -> { url, title, duration, loop, gain }
+const onlineRun = {};        // input stem -> { state: idle | fetching | decoding | ready | error, progress, error, job }
+{
+  const saved = pref('online', {});
+  for (const s of INPUT_STEMS) {
+    onlineSettings[s] = Object.assign({ url: '', title: '', duration: 0, loop: true, gain: 1 }, saved[s] || {});
+    onlineRun[s] = { state: 'idle', progress: 0, error: '', job: null };
+  }
+}
+const saveOnline = () => setPref('online', onlineSettings);
+const extUrlEl = $('extUrl'), extOnlineGainEl = $('extOnlineGain');
+let extOnlineGainTouched = 0;
+const fmtDur = (s) => { s = Math.round(s || 0); const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, x = String(s % 60).padStart(2, '0'); return h ? h + ':' + String(m).padStart(2, '0') + ':' + x : m + ':' + x; };
+function refreshOnline() {
+  refreshSepPanel();
+  const stem = activeExtStem, o = stem && onlineSettings[stem];
+  $('extOnlineBlock').hidden = !o;
+  if (!o) return;
+  const r = onlineRun[stem], ready = engine.hasOnline(stem), playing = engine.onlinePlaying(stem);
+  if (!extUrlEl.matches(':focus') && extUrlEl.dataset.stem !== stem) { extUrlEl.value = o.url || ''; extUrlEl.dataset.stem = stem; }
+  const busy = r.state === 'fetching' || r.state === 'decoding';
+  $('extFetchBtn').textContent = busy ? 'Cancel' : 'Load';
+  $('extOnlineBar').hidden = !busy;
+  $('extOnlineBar').firstElementChild.style.width = Math.round((r.state === 'decoding' ? 1 : r.progress || 0) * 100) + '%';
+  $('extOnlineStatus').textContent =
+      r.state === 'fetching' ? (r.message ? r.message[0].toUpperCase() + r.message.slice(1) + '...' : 'Downloading' + (o.title ? ' "' + o.title + '"' : '') + '... ' + Math.round((r.progress || 0) * 100) + '%')
+    : r.state === 'decoding' ? 'Decoding "' + (o.title || 'the audio') + '"...'
+    : r.state === 'error' ? 'Could not load it: ' + r.error
+    : ready ? (playing ? 'Playing: ' : 'Ready: ') + (o.title || o.url) + (o.duration ? ' (' + fmtDur(o.duration) + ')' : '')
+    : o.url ? 'Press Load to fetch "' + (o.title || o.url) + '" again (it is not kept after a reload).'
+    : 'Paste a link and press Load. The SpatialStage Helper downloads it on this PC (yt-dlp, up to 30 minutes), then it plays from this stem and moves with it.';
+  const play = $('extOnlinePlayBtn');
+  play.textContent = playing ? 'Stop' : 'Play';
+  play.classList.toggle('active', playing);
+  play.disabled = !ready;
+  $('extOnlineLoopBtn').classList.toggle('active', !!o.loop);
+  $('extOnlineClearBtn').disabled = !o.url && !busy;
+  if (Date.now() - extOnlineGainTouched > 1000) extOnlineGainEl.value = o.gain;
+  $('extOnlineGainOut').textContent = Math.round(o.gain * 100) + '%';
+}
+const onlineRefresh = () => { refreshOnline(); refreshCards(); };
+async function cancelOnline(stem) {
+  const r = onlineRun[stem];
+  r.cancelled = true;
+  if (r.job) SSHelper.dropOnline(r.job).catch(() => {});
+  Object.assign(r, { state: 'idle', progress: 0, error: '', job: null, message: '' });
+}
+async function fetchOnline(stem, link) {
+  if (!stem || !onlineSettings[stem]) return;
+  const o = onlineSettings[stem], r = onlineRun[stem];
+  if (r.state === 'fetching' || r.state === 'decoding') { cancelOnline(stem); onlineRefresh(); return; }
+  const url = link.trim();
+  if (!/^https?:\/\//i.test(url)) { toast('Paste a link that starts with https://', 3000); return; }
+  const fail = (text) => { if (run !== r.run) return; Object.assign(r, { state: 'error', error: text, job: null }); onlineRefresh(); };
+  const run = r.run = (r.run || 0) + 1;
+  Object.assign(r, { state: 'fetching', progress: 0, error: '', cancelled: false, message: '' });
+  Object.assign(o, { url, title: '', duration: 0 });
+  saveOnline(); onlineRefresh();
+  if (!SSHelper.info) await SSHelper.probe();
+  if (!SSHelper.info) return fail('this needs the SpatialStage Helper running on this PC - set it up from the Songs window (Split songs).');
+  if (!SSHelper.supports('online')) return fail('your helper is too old for links - download it again and run the installer (1.3).');
+  let job;
+  try {
+    job = await SSHelper.startOnline(url);
+    r.job = job.id;
+    while (job.state === 'queued' || job.state === 'downloading') {
+      await new Promise((ok) => setTimeout(ok, 700));
+      if (run !== r.run || r.cancelled) return;
+      job = await SSHelper.online(job.id);
+      r.progress = job.progress || 0; r.message = job.message || '';
+      if (job.title && job.title !== o.title) { o.title = job.title; o.duration = job.duration || 0; saveOnline(); }
+      refreshOnline();
+    }
+    if (job.state !== 'done') return fail(job.error || 'the download stopped');
+    const bytes = await SSHelper.onlineAudio(job.id);
+    if (run !== r.run || r.cancelled) return;
+    r.state = 'decoding'; refreshOnline();
+    const res = await engine.setOnlineAudio(stem, bytes);
+    if (run !== r.run || r.cancelled) { engine.clearOnline(stem); return; }
+    SSHelper.dropOnline(job.id).catch(() => {});
+    o.duration = res.duration;
+    Object.assign(r, { state: 'ready', progress: 1, job: null });
+    engine.setOnlineLoop(stem, o.loop);
+    engine.setOnlineGain(stem, o.gain);
+    engine._online(stem).onended = onlineRefresh;
+    if (sep.on && sep.source === 'online' && sep.stem === stem) await sepRun(false);   // through the separator, which was waiting for it
+    // A new link starts playing as soon as it is in, unless nobody would see what plays: loaded for Live separate, which is off.
+    if (inputAdded[stem] || (sep.on && sep.source === 'online' && sep.stem === stem)) engine.playOnline(stem, true);
+    saveOnline(); onlineRefresh();
+  } catch (e) {
+    fail(e.name === 'EncodingError' ? 'the browser could not decode that audio' : (e.message || String(e)));
+  }
+}
+$('extFetchBtn').addEventListener('click', () => fetchOnline(activeExtStem, extUrlEl.value));
+extUrlEl.addEventListener('keydown', (e) => { if (e.key === 'Enter') fetchOnline(activeExtStem, extUrlEl.value); });
+extUrlEl.addEventListener('input', () => { extUrlEl.dataset.stem = activeExtStem || ''; });
+$('extOnlinePlayBtn').addEventListener('click', () => {
+  const stem = activeExtStem;
+  if (!stem || !engine.hasOnline(stem)) return;
+  engine.playOnline(stem, !engine.onlinePlaying(stem));
+  onlineRefresh(); buzz(15);
+});
+$('extOnlineLoopBtn').addEventListener('click', () => {
+  const stem = activeExtStem;
+  if (!stem || !onlineSettings[stem]) return;
+  onlineSettings[stem].loop = !onlineSettings[stem].loop;
+  if (engine.ctx) engine.setOnlineLoop(stem, onlineSettings[stem].loop);
+  saveOnline(); refreshOnline();
+});
+$('extOnlineClearBtn').addEventListener('click', () => {
+  const stem = activeExtStem;
+  if (!stem || !onlineSettings[stem]) return;
+  cancelOnline(stem);
+  engine.clearOnline(stem);
+  Object.assign(onlineSettings[stem], { url: '', title: '', duration: 0 });
+  extUrlEl.value = '';
+  saveOnline(); onlineRefresh();
+});
+extOnlineGainEl.addEventListener('input', () => {
+  extOnlineGainTouched = Date.now();
+  const stem = activeExtStem;
+  if (!stem || !onlineSettings[stem]) return;
+  onlineSettings[stem].gain = Number(extOnlineGainEl.value);
+  if (engine.ctx) engine.setOnlineGain(stem, onlineSettings[stem].gain);
+  saveOnline(); refreshOnline();
+});
+
+/* ---------------- Live separate (js/live.js; the rig's panel of the same name) ---------------- */
+
+// One source split into vocals, drums, bass and other by the helper while it plays. The choices are kept in this
+// browser; being on is not, so a reloaded page never opens an input by itself. (sep and SEP_STEMS: at the top.)
+const SEP_SOURCES = ['tab', 'device', 'online'];
+Object.assign(sep, { source: 'tab', deviceId: '', label: '', pair: 1, gain: 1, stem: INPUT_STEMS[0], lite: false, insist: false }, pref('sep', {}), { on: false });
+const saveSep = () => { const { on, ...rest } = sep; setPref('sep', rest); };
+let sepBusy = false, sepGainTouched = 0, sepHelperTimer = null;
+let sepRunning = null;      // the source that is playing: what a choice that fails goes back to
+// What stands between this PC and separating: 'unknown' (not looked yet) | 'looking' | 'missing' | 'old' | 'bare'
+// (the separator is not installed in the helper) | 'installing' | 'ready'.
+const sepHelper = { state: 'unknown', message: '', error: '' };
+
+async function checkSepHelper() {
+  if (sepHelper.state === 'unknown') { sepHelper.state = 'looking'; refreshSepPanel(); }
+  if (!SSHelper.info || !SSHelper.supports('live')) await SSHelper.probe();
+  let state = !SSHelper.info ? 'missing' : !SSHelper.supports('live') ? 'old' : '', message = '', error = '';
+  if (!state) {
+    try { const v = await SSHelper.live(); state = v.installing ? 'installing' : v.installed ? 'ready' : 'bare'; message = v.message; error = v.error; }
+    catch (e) { SSHelper.info = null; state = 'missing'; }
+  }
+  Object.assign(sepHelper, { state, message, error });
+  refreshSepPanel(); refreshHelperUi();
+  // While the panel waits for something to change on the PC, keep looking.
+  clearTimeout(sepHelperTimer);
+  if (sepOpen && state !== 'ready') sepHelperTimer = setTimeout(checkSepHelper, state === 'installing' ? 1000 : 3000);
+  return state === 'ready';
+}
+const SEP_HELPER = {
+  unknown: ['The separating is done by the SpatialStage Helper, a small free program on this PC. Your browser may ask whether this page may talk to it.', 'Connect to the helper'],
+  looking: ['Looking for the helper on this PC...', 'Connect to the helper'],
+  missing: ['The SpatialStage Helper does the separating, and it is not running on this PC.', 'Start it or set it up'],
+  old: ['Your SpatialStage Helper is too old for this. Download it again and run the installer: it updates in place and keeps your split songs.', 'Download the new helper'],
+  bare: ['One more download, about 70 MB, once: the separator for your helper. It uses the model StemgenRT by sweetspotsoundsystem, which is free for <b>non-commercial use only</b> (CC BY-NC-SA 4.0): not for paid shows.', 'Get the separator'],
+  installing: ['Getting the separator ready...', 'Please wait'],
+};
+$('sepHelperBtn').addEventListener('click', async () => {
+  const st = sepHelper.state;
+  if (st === 'missing') openHelperDialog();
+  else if (st === 'old') { $('helperDownload').click(); toast('Extract the zip, then run "Install SpatialStage Helper.bat".', 6000); }
+  else if (st === 'bare') {
+    Object.assign(sepHelper, { state: 'installing', message: '', error: '' }); refreshSepPanel();
+    await SSHelper.installLive().catch(() => {});
+    checkSepHelper();
+  } else checkSepHelper();
+});
+
+function toggleSepPanel() {
+  if (!sepOpen) {
+    if (activeSpatialStem) openSpatialPanel(activeSpatialStem);
+    if (activeLedStem) openLedPanel(activeLedStem);
+    if (activeExtStem) openExtPanel(activeExtStem);
+    if (activeFxStem) openFxPanel(activeFxStem);
+    if (synthOpen()) synthUi.close();
+  }
+  sepOpen = !sepOpen;
+  $('sepPanel').hidden = !sepOpen;
+  if (sepOpen) {
+    fillSepDevices();
+    if (SSHelper.seen && sepHelper.state !== 'ready') checkSepHelper();      // a first visit looks only when asked: the browser asks the user about it
+  }
+  refreshSepPanel();
+  syncSideCol();
+}
+async function fillSepDevices() {
+  const list = (await engine.inputDevices().catch(() => [])).filter((d) => d.deviceId && d.deviceId !== 'default');
+  if (sep.deviceId && !list.some((d) => d.deviceId === sep.deviceId)) list.unshift({ deviceId: sep.deviceId, label: sep.label || 'The device used before' });
+  $('sepDevice').replaceChildren(new Option('Default input', ''), ...list.map((d) => new Option(d.label, d.deviceId)));
+  $('sepDevice').value = sep.deviceId;
+}
+
+const sepConfig = (fresh) => ({
+  deviceId: sep.source === 'tab' ? engine.tabAudioId : sep.source === 'device' ? sep.deviceId : null,
+  pair: sep.source === 'device' ? sep.pair : 1, stem: sep.source === 'online' ? sep.stem : null,
+  gain: sep.gain, lite: sep.lite, insist: sep.insist, fresh: !!fresh, url: SSHelper.liveUrl, onStatus: sepTold,
+});
+// The separator said something new about itself.
+function sepTold(st) {
+  if (st.lite !== sep.lite) { sep.lite = st.lite; sep.insist = false; saveSep(); }      // it went over to Light by itself
+  refreshSepPanel();
+}
+async function sepRun(fresh) {
+  if (sepBusy) return false;
+  sepBusy = true; refreshSepPanel();
+  try {
+    await engine.separate(sepConfig(fresh));
+    const was = sepRunning;
+    sep.on = true;
+    sepRunning = { source: sep.source, deviceId: sep.deviceId, label: sep.label, pair: sep.pair, stem: sep.stem };
+    // A link that only the separator was playing stops with it; a new one starts.
+    if (was && was.source === 'online' && (sep.source !== 'online' || was.stem !== sep.stem) && !inputAdded[was.stem]) engine.playOnline(was.stem, false);
+    if (sep.source === 'online' && !engine.onlinePlaying(sep.stem)) engine.playOnline(sep.stem, true);
+    if (sep.source === 'device') fillSepDevices();      // their names appear once permission is given
+    return true;
+  } catch (e) {
+    if (sep.on && sepRunning) Object.assign(sep, sepRunning);
+    toast(e.name === 'NotAllowedError' ? (sep.source === 'tab' ? 'No tab was picked.' : 'The browser may not use that input.') : 'Could not start: ' + (e.message || e.name), 4500);
+    return false;
+  } finally { sepBusy = false; saveSep(); sepShown(); }
+}
+// The cards, the radar and the panels follow separation going on or off.
+function sepShown() { refreshSepPanel(); refreshCards(); refreshExtPanel(); updateStemLabel(); requestRadar(); refreshTransportButtons(); }
+async function sepTurn(on) {
+  if (!on) { engine.separateOff(); sepEnded(); return; }
+  if (sepHelper.state !== 'ready' && !(await checkSepHelper())) { if (!sepOpen) toggleSepPanel(); return; }
+  if (sep.source === 'online' && !engine.hasOnline(sep.stem)) { toast('Load a link first.', 3000); return; }
+  if (await sepRun(false) && engine.playing) { engine.pause(); sepShown(); }
+}
+function sepEnded() {
+  const was = sepRunning;
+  sep.on = false; sepRunning = null;
+  if (was && was.source === 'online' && !inputAdded[was.stem]) engine.playOnline(was.stem, false);
+  sepShown();
+}
+// A choice in the panel. While it runs it is heard at once; a link only once it is loaded.
+async function sepChange(patch) {
+  Object.assign(sep, patch);
+  saveSep(); refreshSepPanel();
+  if (sep.on && !(sep.source === 'online' && !engine.hasOnline(sep.stem))) await sepRun(false);
+}
+
+function sepStatusText() {
+  const st = engine.sep && engine.sep.unit.status;
+  if (sepBusy && !sep.on) return [sep.source === 'tab' ? 'Pick the tab in the browser\'s list...' : 'Starting...', false];
+  if (!sep.on || !st) return ['Off.', false];
+  if (st.state === 'error') return [(st.error === 'taken' ? 'Another SpatialStage page is using the separator now. Turn it off and on again to have it back.' : 'The separator stopped: ' + st.error + '.') + ' The sound plays unseparated from Other.', true];
+  if (st.state === 'lost') return ['The helper does not answer: is its window still open? Until it is back the sound plays unseparated from Other.', true];
+  if (st.state !== 'running') return ['Starting...', false];
+  if (sep.source === 'online' && sepRunning && sepRunning.source !== 'online') return ['Still separating what it was. A link takes over as soon as it is loaded.', false];
+  if (st.recentLate >= 3) return ['The PC is not keeping up (' + st.recentLate + ' dips in the last minute): the sound falls back into Other for a moment.' + (st.lite ? ' Close other programs.' : ' If it goes on, it switches to Light.'), true];
+  if (SEP_STEMS.every((x) => !(engine.envDb(x) > 40))) return [sep.source === 'online' && !engine.onlinePlaying(sep.stem) ? 'On. Press Play to hear the link.' : 'On, but no sound is coming in yet.', false];
+  if (st.autoLite && st.lite) return ['Separating in Light: this PC has no room to spare for Full. Press Full to try it anyway.', false];
+  return ['Separating. The PC is keeping up.', false];
+}
+// What turns a stem, in words: the answer to "why does this needle (not) move?".
+const FFT_NAME = ['Pitch', 'Onset', 'Band', '', 'Follow', 'Sections', 'Beat steps'];
+function motionText(stem) {
+  if (inScene()) return 'Perform: ' + motion.perf.scene;
+  if (!selectedStems.has(stem)) return 'Stands still: not armed';
+  if (ctl[stem] !== 'spatial') return ctl[stem] === 'phone' ? 'Phone' : ctl[stem] === 'cam' ? 'Camera' : 'Nothing moves it';
+  const st = spatial[stem], parts = [];
+  if (fftWeight(st) > W_ON) {
+    const src = st.fftMode === 6 ? (st.beatSrc >= ALL_STEMS.length ? 'the mix' : engine.heardSource(st.beatSrc)) : engine.heardSource(st.fftSrc) || stem;
+    parts.push((st.fftMode === 6 && st.beatFollow === 1 ? 'Every peak' : FFT_NAME[st.fftMode] || 'FFT') + (src === stem ? '' : ' of ' + src));
+  }
+  if (presetWeight(st) > W_ON) parts.push(st.presetMode >= 0.5 ? 'Sine' : 'Circle');
+  return parts.join(' + ') || 'Nothing moves it';
+}
+// One tap for "the needles do not move": arms the four and gives those that nothing moves a motion of their own. One
+// that has a motion, or had one before it was given to the phone, keeps it.
+const sepStill = (stem) => !selectedStems.has(stem) || ctl[stem] !== 'spatial' || (fftWeight(spatial[stem]) <= W_ON && presetWeight(spatial[stem]) <= W_ON);
+function sepMove() {
+  for (const stem of SEP_STEMS) {
+    if (ctl[stem] !== 'spatial') {
+      const had = !!savedBlend[stem];
+      setControl(stem, 'spatial');
+      if (!had) for (const [k, v] of Object.entries({ ...SSUI.LIVE_MOVES[stem], beatSrc: ALL_STEMS.length, blendMode: 0 })) { spatial[stem][k] = Array.isArray(v) ? v.slice() : v; sendSpatial(stem, k, v); }
+    }
+    if (!selectedStems.has(stem)) setArmed(stem, true);
+  }
+  toast('Every stem moves now. To change how, open Spatial on its card.', 4000);
+  refreshSepPanel();
+}
+// One line per separated stem: how loud it is, where it is heard, what turns it, and ARM when that is missing.
+function refreshSepStems() {
+  const box = $('sepStems');
+  box.hidden = !sep.on;
+  $('sepMoveBtn').hidden = !sep.on || inScene() || !SEP_STEMS.some(sepStill);
+  if (!sep.on) { $('sepMotionHint').hidden = true; return; }
+  if (!box.children.length) for (const stem of SEP_STEMS) {
+    const row = document.createElement('div');
+    row.className = 'sep-stem'; row.dataset.stem = stem; row.style.color = STEM_COLOR[stem];
+    row.innerHTML = '<b>' + stemTitle(stem) + '</b><div class="how"><span></span><i><u></u></i></div><span class="deg"></span><button class="tog-btn arm-btn" title="Armed: its motion moves it">ARM</button>';
+    row.querySelector('button').addEventListener('click', () => { setArmed(stem, !selectedStems.has(stem)); refreshSepStems(); });
+    box.appendChild(row);
+  }
+  for (const row of box.children) {
+    const stem = row.dataset.stem, armed = selectedStems.has(stem), how = row.querySelector('.how'), text = motionText(stem);
+    const label = how.querySelector('span');
+    if (label.textContent !== text) { label.textContent = text; label.title = text; }
+    how.classList.toggle('still', !armed && text.startsWith('Stands'));
+    how.querySelector('u').style.width = Math.round(engine.levelOf(stem) * 100) + '%';
+    row.querySelector('.deg').textContent = Math.round(motion.stems[stem].effective) + '°';
+    const btn = row.querySelector('button');
+    btn.classList.toggle('armed', armed); btn.setAttribute('aria-pressed', armed);
+  }
+  // Follow is honest but dull where a mix keeps a stem in the middle.
+  const dull = ['drums', 'bass'].filter((x) => selectedStems.has(x) && ctl[x] === 'spatial' && fftWeight(spatial[x]) > W_ON && spatial[x].fftMode === 4 && engine.heardSource(spatial[x].fftSrc) === x);
+  const live = engine.liveMotion('mix'), beat = live ? live.beat(live.at(engine.ctx.currentTime)) : { bpm: 0 }, hint = $('sepMotionHint');
+  const t = (beat.bpm ? 'Beat heard: ' + beat.bpm.toFixed(1) + ' BPM, ' + Math.round(beat.confidence * 100) + '% sure. ' : '')
+    + (dull.length ? 'Follow hardly moves ' + dull.map(stemTitle).join(' and ') + ': most mixes keep ' + (dull.length > 1 ? 'them' : 'it') + ' in the middle. Beat steps shows more.' : '');
+  hint.hidden = !t;
+  if (hint.textContent !== t) hint.textContent = t;
+}
+function refreshSepPanel() {
+  const [text, problem] = sepStatusText(), btn = $('sepBtn');      // in the left bar, so it shows on every screen that this is running
+  if (btn) {
+    btn.classList.toggle('live', sep.on && !problem);
+    btn.classList.toggle('problem', sep.on && problem);
+    btn.setAttribute('aria-label', 'Live separate: ' + (sep.on ? text : 'off'));
+  }
+  if (!sepOpen) return;
+  const [why, what] = SEP_HELPER[sepHelper.state] || [], waiting = !!why && !sep.on;
+  $('sepHelperBlock').hidden = !waiting;
+  if (waiting) {
+    const full = (sepHelper.error && sepHelper.state === 'bare' ? 'It did not work: ' + sepHelper.error.replace(/[<>&]/g, '') + '<br>' : '')
+      + (sepHelper.state === 'installing' && sepHelper.message ? sepHelper.message[0].toUpperCase() + sepHelper.message.slice(1) + '...' : why);
+    const hint = $('sepHelperHint');
+    if (hint.dataset.text !== full) { hint.dataset.text = full; hint.innerHTML = full; }
+    $('sepHelperBtn').textContent = what;
+    $('sepHelperBtn').disabled = sepHelper.state === 'installing' || sepHelper.state === 'looking';
+  }
+  const onBtn = $('sepOnBtn');
+  onBtn.hidden = $('sepStatus').hidden = waiting;
+  onBtn.disabled = sepBusy;
+  onBtn.textContent = sep.on ? 'Turn off' : 'Turn on';
+  onBtn.classList.toggle('on', sep.on);
+  onBtn.setAttribute('aria-pressed', sep.on);
+  if ($('sepStatus').textContent !== text) $('sepStatus').textContent = text;
+  $('sepStatus').classList.toggle('problem', problem);
+  refreshSepStems();
+  setSegActive($('sepSourceRow'), SEP_SOURCES.indexOf(sep.source));
+  setSegActive($('sepPairRow'), sep.pair);
+  setSegActive($('sepLiteRow'), sep.lite ? 1 : 0);
+  $('sepTabBlock').hidden = sep.source !== 'tab';
+  $('sepAgainBtn').hidden = !(sep.on && sepRunning && sepRunning.source === 'tab');
+  $('sepDeviceBlock').hidden = sep.source !== 'device';
+  $('sepOnlineBlock').hidden = sep.source !== 'online';
+  $('sepGainBlock').hidden = sep.source === 'online';
+  if (Date.now() - sepGainTouched > 1000) $('sepGain').value = sep.gain;
+  $('sepGainOut').textContent = Math.round(sep.gain * 100) + '%';
+  if (!$('sepDevice').matches(':focus')) $('sepDevice').value = sep.deviceId;
+  const pick = $('sepStem');
+  if (!pick.options.length) pick.replaceChildren(...INPUT_STEMS.map((x) => new Option(stemTitle(x), x)));
+  if (pick.value !== sep.stem && !pick.matches(':focus')) pick.value = sep.stem;
+  const o = onlineSettings[sep.stem], r = onlineRun[sep.stem], ready = engine.hasOnline(sep.stem), playing = engine.onlinePlaying(sep.stem), url = $('sepUrl');
+  if (!url.matches(':focus') && url.dataset.stem !== sep.stem) { url.value = o.url || ''; url.dataset.stem = sep.stem; }
+  $('sepFetchBtn').textContent = r.state === 'fetching' || r.state === 'decoding' ? 'Cancel' : 'Load';
+  $('sepOnlineStatus').textContent =
+      r.state === 'fetching' ? (r.message ? r.message[0].toUpperCase() + r.message.slice(1) + '...' : 'Downloading' + (o.title ? ' "' + o.title + '"' : '') + '... ' + Math.round((r.progress || 0) * 100) + '%')
+    : r.state === 'decoding' ? 'Decoding "' + (o.title || 'the audio') + '"...'
+    : r.state === 'error' ? 'Could not load it: ' + r.error
+    : ready ? (playing ? 'Playing: ' : 'Ready: ') + (o.title || o.url) + (o.duration ? ' (' + fmtDur(o.duration) + ')' : '')
+    : o.url ? 'Press Load to fetch "' + (o.title || o.url) + '" again (it is not kept after a reload).'
+    : 'Paste a link and press Load. The helper downloads it on this PC first.';
+  $('sepPlayBtn').textContent = playing ? 'Stop' : 'Play';
+  $('sepPlayBtn').classList.toggle('active', playing);
+  $('sepPlayBtn').disabled = !ready || !sep.on;
+  $('sepPlayBtn').title = sep.on ? '' : 'Turn Live separate on first';
+  $('sepLoopBtn').classList.toggle('active', !!o.loop);
+}
+$('sepCloseBtn').addEventListener('click', () => { if (sepOpen) toggleSepPanel(); });
+$('sepMoveBtn').addEventListener('click', sepMove);
+$('sepOnBtn').addEventListener('click', () => { sepTurn(!sep.on); buzz(15); });
+$('sepAgainBtn').addEventListener('click', () => { sep.source = 'tab'; sepRun(true); });
+bindSegRow($('sepSourceRow'), (v) => sepChange({ source: SEP_SOURCES[v] }));
+bindSegRow($('sepPairRow'), (v) => sepChange({ pair: v }));
+bindSegRow($('sepLiteRow'), (v) => { sep.lite = v === 1; sep.insist = !sep.lite; engine.setSepLite(sep.lite); saveSep(); refreshSepPanel(); });
+$('sepDevice').addEventListener('change', () => sepChange({ deviceId: $('sepDevice').value, label: $('sepDevice').selectedOptions[0].textContent }));
+$('sepStem').addEventListener('change', () => sepChange({ stem: $('sepStem').value }));
+$('sepGain').addEventListener('input', () => { sepGainTouched = Date.now(); sep.gain = Number($('sepGain').value); engine.setSepGain(sep.gain); saveSep(); refreshSepPanel(); });
+$('sepFetchBtn').addEventListener('click', () => fetchOnline(sep.stem, $('sepUrl').value));
+$('sepUrl').addEventListener('keydown', (e) => { if (e.key === 'Enter') fetchOnline(sep.stem, $('sepUrl').value); });
+$('sepUrl').addEventListener('input', () => { $('sepUrl').dataset.stem = sep.stem; });
+$('sepPlayBtn').addEventListener('click', () => { engine.playOnline(sep.stem, !engine.onlinePlaying(sep.stem)); onlineRefresh(); });
+$('sepLoopBtn').addEventListener('click', () => {
+  const o = onlineSettings[sep.stem];
+  o.loop = !o.loop;
+  if (engine.ctx) engine.setOnlineLoop(sep.stem, o.loop);
+  saveOnline(); refreshOnline();
+});
+setInterval(() => { if (sep.on || sepOpen) refreshSepPanel(); }, 500);
 
 // Per-stem LED look: one shared panel, like the rig's.
 const ledPanel = $('ledPanel'), ledColorEl = $('ledColor'), ledSpreadEl = $('ledSpread'), ledTailEl = $('ledTail');
@@ -2827,12 +3288,12 @@ $('ledCloseBtn').addEventListener('click', () => { if (activeLedStem) openLedPan
 
 /* ---------------- rotation ---------------- */
 
+// Only stems with something to play count, and the shorter list is the one shown.
 function updateStemLabel() {
-  const shown = ALL_STEMS.filter(stemShown);
-  const armed = shown.filter((s) => selectedStems.has(s));
-  if (armed.length === 0) stemLabel.textContent = 'NONE ARMED';
-  else if (armed.length === shown.length) stemLabel.textContent = 'ALL ARMED';
-  else stemLabel.textContent = armed.map(s => s.toUpperCase()).join(', ');
+  const shown = ALL_STEMS.filter(stemShown), armed = shown.filter((s) => selectedStems.has(s)), off = shown.filter((s) => !selectedStems.has(s));
+  const names = (list) => list.map(stemTitle).join(', ');
+  const text = !off.length ? 'ALL ARMED' : !armed.length ? 'NONE ARMED' : off.length < armed.length ? 'NOT ARMED: ' + names(off) : 'ARMED: ' + names(armed);
+  if (stemLabel.textContent !== text) stemLabel.textContent = text;
 }
 
 // Applies the CHANGE in the control, not its absolute value, so a placed
@@ -2881,6 +3342,7 @@ const turnCalBtn = $('turnCalBtn'), turnCalOut = $('turnCalOut'), sensorDbg = $(
 let motionProbe = null;
 phoneTurn.onTurn = (turn) => { slider.value = turn; applyRotation(turn, 'phone'); };
 phoneTurn.onReading = (text) => { sensorDbg.textContent = text; };
+phoneTurn.onAttitude = (a) => applyTilt(a, null);
 // The first real reading: a desktop browser happily accepts the listener
 // and then never fires it, so the button only claims "active" after one.
 phoneTurn.onFirst = () => {
@@ -2912,6 +3374,7 @@ $('turnCalResetBtn').addEventListener('click', () => { turnCalOut.textContent = 
 // Motion follows the stems' control setting: it turns itself on while any
 // stem is set to Phone and off when none is (syncSources, below).
 let motionBlocked = false;
+let noSensor = false;   // a PC that gave no reading: nothing to allow and nothing to try again
 let pairLive = false;   // a phone is paired (js/pair.js) and sending its turn
 async function startMotion() {
   if (phoneTurn.bound) return;
@@ -2941,6 +3404,7 @@ function bindOrientation() {
 // (relative) stream once before deciding there is no sensor at all.
 function probeMotion() {
   if (!phoneTurn.bound || phoneTurn.seen) return;
+  if (pairLive) queueMicrotask(() => phoneHub.showPaired());      // a phone was paired meanwhile: the line below stays about it
   if (phoneTurn.useAbsolute) {
     phoneTurn.useAbsolute = false;   // not saved: it is a fallback, not a choice
     phoneTurn.bind();
@@ -2951,6 +3415,7 @@ function probeMotion() {
   }
   motionBlocked = true;
   unbindOrientation();
+  if (!isPhone) { noSensor = true; sensorBtn.textContent = 'No motion sensor in this device - pair a phone to steer by turning it'; return; }
   sensorBtn.textContent = 'No motion data received - allow Motion sensors for this site in the browser settings, then tap the page';
   toast('No motion data from this device - allow "Motion sensors" in the browser site settings, or use the rotate slider / dials.', 5200);
 }
@@ -3032,7 +3497,7 @@ function handleHands(hands) {
         buzz(10);
       } else if (h.pinch && st.grab) {
         if (st.grab === 'group') rotateArmedBy(wrap180(az - st.lastAz), 'cam');
-        else placeStem(st.grab, Math.round(az));
+        else dragStem(st.grab, Math.round(az));
         st.lastAz = az;
       } else if (!h.pinch && st.grab) {
         st.grab = null;
@@ -3121,8 +3586,8 @@ async function startHands() {
 function syncSources() {
   const anyPhone = ALL_STEMS.some((s) => ctl[s] === 'phone' || fxUses(s, 'phone'));
   const anyCam = ALL_STEMS.some((s) => ctl[s] === 'cam' || fxUses(s, 'cam'));
-  if (anyPhone && !phoneTurn.bound && !motionBlocked && !pairLive) startMotion();
-  else if (!anyPhone && phoneTurn.bound) { unbindOrientation(); toast('Motion off - the stems stay where they are'); }
+  if (anyPhone && !phoneTurn.bound && !motionBlocked && !noSensor && !pairLive) startMotion();
+  else if (!anyPhone && phoneTurn.bound) { const was = phoneTurn.seen; unbindOrientation(); if (was) toast('Motion off - the stems stay where they are'); }
   if (anyCam && !hand.running && !handStarting && !handBlocked) startHands();
   else if (!anyCam && hand.running) stopHands();
   else if (!anyCam && !handStarting && !handPanel.hidden && !hand.running) handPanel.hidden = true;
@@ -3156,6 +3621,14 @@ setInterval(syncSources, 1000);
     renderPhones();
   }
   phoneHub.assignStem = assignStem;
+  phoneHub.showPaired = live;
+  // A phone sends its tilt only while an instrument on one of its stems listens to it.
+  setInterval(() => {
+    for (const p of phones) {
+      const on = tiltStems(stemsOf(p)).length > 0;
+      if (p.tilting !== on) { p.tilting = on; p.host.send({ t: 'wantTilt', on }); }
+    }
+  }, 500);
   const btn = $('pairBtn'), box = $('pairBox'), offerEl = $('pairOffer'), answerEl = $('pairAnswer'), st = $('pairStatus');
   const say = (t) => { st.textContent = t; };
   function live() {
@@ -3191,6 +3664,7 @@ setInterval(syncSources, 1000);
         val.textContent = Math.round(m.v) + '°';
         refreshCards(); requestRadar();
       }
+      else if (m.t === 'tilt') applyTilt(m, stemsOf(p));
       else if (m.t === 'zero') {
         p.last = 0;
         if (p.stems || phones.length > 1) { for (const s of stemsOf(p)) placeStem(s, 0); buzz(50); }
@@ -3328,6 +3802,35 @@ $('handMirrorBtn').addEventListener('click', () => {
   $('handMirrorBtn').textContent = 'Mirror: ' + (hand.mirror ? 'on' : 'off');
 });
 
+/* ---------------- Perform (js/performui.js, the rig page's same file) ---------------- */
+
+const perform = SSPerformUI.create({
+  stems: () => ALL_STEMS.filter(stemShown).map((x) => ({
+    name: x, title: stemTitle(x), short: SHORT_NAME[x], colour: STEM_COLOR[x], az: motion.stems[x].effective, width: widthDeg[x] || 0,
+    level: engine.levelOf(x), muted: mutedStems.has(x), solo: soloStems.has(x), silent: engine.silent(x), armed: selectedStems.has(x),
+  })),
+  send: (patch) => { motion.perform(patch); if (patch.watch) setTimeout(() => engine.prepareRoom(), 400); },
+  place: placeStem,
+  mute: (stems, on) => stems.forEach((x) => setMuted(x, on, true)),
+  solo: (stems, on) => stems.forEach((x) => setSolo(x, on)),
+  presets: () => SSSetups.listPresets(setupStore).map((p) => ({ n: p.n, name: p.name || 'P' + p.n, on: loaded.source === 'preset' && loaded.n === p.n && !loaded.modified })),
+  preset: (n) => applyPreset(n, motion.perf.fade),
+  unsaved: () => loaded.modified,
+  master: () => Number(masterVolSlider.value),
+  setMaster: (v) => { masterVolSlider.value = v; masterVolSlider.dispatchEvent(new Event('input')); },
+  song: () => ({ title: currentSongName() || '', playing: engine.playing }),
+  play: () => playPauseBtn.click(), prev: () => prevBtn.click(), next: () => nextBtn.click(),
+  live: () => { if (isPhone) return null; const [, problem] = sepStatusText(); return { on: sep.on, problem: sep.on && problem, text: !sep.on ? 'off' : problem ? 'check' : 'on' }; },
+  openLive: () => toggleSepPanel(),
+  output: () => engine.output,
+  colours: { drums: STEM_COLOR.drums, bass: STEM_COLOR.bass, vocals: STEM_COLOR.vocals, other: STEM_COLOR.other },
+  toast: (text) => toast(text, 3600),
+  show: () => $('performBtn').click(),
+  busy: () => { if (window.railSync) railSync(); },
+});
+$('app').appendChild(perform.el);
+radar.before(perform.note);
+
 /* ---------------- keyboard ---------------- */
 
 // Space plays/pauses from anywhere that does not already use the key
@@ -3350,34 +3853,40 @@ refreshHelperUi(); refreshLed();
 if (SSHelper.seen && !isPhone) checkHelper().then(() => { scheduleHelperPoll(); refreshLed(); });
 
 /* ---------------- app shell: window rail ---------------- */
-// One icon per window down the right edge: tap to show or hide it (a phone
+// One icon per window down the left edge: tap to show or hide it (a phone
 // shows one at a time). Identical in the web app and the rig page - PARITY.md.
 (function () {
   const ICON = {
+    perform: '<rect x="4" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.5"/><circle cx="16.8" cy="16.8" r="3.4"/>',
     stemCol: '<path d="M6 4v16M12 4v16M18 4v16"/><circle cx="6" cy="9" r="2"/><circle cx="12" cy="15" r="2"/><circle cx="18" cy="8" r="2"/>',
     centerCol: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3"/>',
     songCol: '<path d="M9 18V6l10-2v12"/><circle cx="7" cy="18" r="2"/><circle cx="17" cy="16" r="2"/>',
     sepCol: '<path d="M12 3v6l-6 4v8M12 9l6 4v8"/>',
+    live: '<path d="M3 8.5v7l5-3.5z"/><path d="M11 12h10M11 12c4 0 4-7 10-7M11 12c4 0 4 7 10 7"/>',
     spatial: '<circle cx="12" cy="12" r="2.5"/><path d="M6.5 12a5.5 5.5 0 0 1 11 0M3 12a9 9 0 0 1 18 0"/>',
     effects: '<circle cx="12" cy="13" r="7"/><path d="M12 13l3.5-4M6 20l-1.5 1.5M18 20l1.5 1.5M12 3v2"/>',
+    instruments: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M9 12v7M15 12v7M7.5 5v7h3V5M13.5 5v7h3V5"/>',
   };
-  const LABEL = { stemCol: 'Stems', centerCol: 'Control', songCol: 'Songs', sepCol: 'Split', spatial: 'Motion control', effects: 'Effects' };
+  const LABEL = { perform: 'Perform', stemCol: 'Stems', centerCol: 'Control', songCol: 'Songs', sepCol: 'Split', live: 'Live separate', spatial: 'Motion control', effects: 'Effects', instruments: 'Synth' };
   const ids = ['stemCol', 'centerCol', 'songCol', 'sepCol'].filter((id) => document.getElementById(id));
   const KEY = 'spatialstage.panels';
   const narrow = window.matchMedia('(max-width: 899px)');
   let shown = new Set(['stemCol', 'centerCol', 'songCol']);
   try { const v = JSON.parse(localStorage.getItem(KEY)); if (Array.isArray(v) && v.length) shown = new Set(v); } catch (e) {}
   let pick = 'centerCol';          // the one window a phone shows
+  let performing = false;           // the Perform window has the whole place to itself
   let lastStem = null, lastFxStem = null;
   const rail = document.createElement('nav');
   rail.id = 'rail'; rail.setAttribute('aria-label', 'Windows');
   const btns = {};
-  for (const id of [...ids, 'spatial', 'effects']) {
+  // A phone has no helper to separate with (the rig page has this everywhere: there the PC does it).
+  for (const id of ['perform', ...ids, ...(isPhone ? [] : ['live']), 'spatial', 'effects', 'instruments']) {
     const b = document.createElement('button');
     b.className = 'rail-btn'; b.type = 'button';
-    b.title = id === 'spatial' ? 'Motion control / LED settings for a stem' : id === 'effects' ? 'Effects: a reverb, echo, filter... per stem, its knob turned by motion' : 'Show or hide the ' + LABEL[id] + ' window';
+    if (id === 'live') b.id = 'sepBtn'; else if (id === 'perform') b.id = 'performBtn';
+    b.title = id === 'perform' ? 'Perform: the whole stage on one screen - scenes and effect pads in time with the beat' : id === 'live' ? 'Live separate: split a browser tab, a sound input or a link into Vocals, Drums, Bass and Other while it plays' : id === 'spatial' ? 'Motion control / LED settings for a stem' : id === 'effects' ? 'Effects: a reverb, echo, filter... per stem, its knob turned by motion' : id === 'instruments' ? 'Instruments: play a synthesiser along with the song, its sound turned by the motion of its stem' : 'Show or hide the ' + LABEL[id] + ' window';
     b.innerHTML = '<svg viewBox="0 0 24 24">' + ICON[id] + '</svg><span>' + LABEL[id] + '</span>';
-    b.addEventListener('click', () => id === 'spatial' ? toggleSide() : id === 'effects' ? toggleFx() : toggle(id));
+    b.addEventListener('click', () => id === 'perform' ? togglePerform() : id === 'live' ? toggleSepPanel() : id === 'spatial' ? toggleSide() : id === 'effects' ? toggleFx() : id === 'instruments' ? openSynthPanel() : toggle(id));
     rail.appendChild(b); btns[id] = b;
   }
   function toggleFx() {
@@ -3392,9 +3901,14 @@ if (SSHelper.seen && !isPhone) checkHelper().then(() => { scheduleHelperPoll(); 
     h.addEventListener('click', () => toggle(id));
     el.appendChild(h);
   }
-  function visible(id) { return narrow.matches ? id === pick : shown.has(id); }
+  function visible(id) { return !performing && (narrow.matches ? id === pick : shown.has(id)); }
+  function togglePerform() {
+    performing = !performing;
+    apply();
+  }
   function toggle(id) {
-    if (narrow.matches) pick = id;
+    if (performing) { performing = false; if (narrow.matches) pick = id; else shown.add(id); }      // out of Perform, to that window
+    else if (narrow.matches) pick = id;
     else if (shown.has(id)) shown.delete(id); else shown.add(id);
     try { localStorage.setItem(KEY, JSON.stringify([...shown])); } catch (e) {}
     apply();
@@ -3409,6 +3923,9 @@ if (SSHelper.seen && !isPhone) checkHelper().then(() => { scheduleHelperPoll(); 
       document.getElementById(id).hidden = !visible(id);
       btns[id].classList.toggle('on', visible(id));
     }
+    $('app').classList.toggle('performing', performing);
+    btns.perform.classList.toggle('on', performing);
+    if (performing) perform.open(); else perform.close();
     railSync();
   }
   window.railSync = function () {
@@ -3416,7 +3933,12 @@ if (SSHelper.seen && !isPhone) checkHelper().then(() => { scheduleHelperPoll(); 
     if (activeFxStem) lastFxStem = activeFxStem;
     btns.spatial.classList.toggle('on', sideOpen());
     btns.effects.classList.toggle('on', activeFxStem !== null);
+    btns.instruments.classList.toggle('on', synthOpen());
+    if (btns.live) btns.live.classList.toggle('on', sepOpen);
+    btns.perform.classList.toggle('live', perform.busy);
+    btns.perform.setAttribute('aria-label', 'Perform' + (perform.busy ? ': on' : ''));
   };
   narrow.addEventListener('change', apply);
   apply();
+  SSUI.keepInView(document.getElementById('app'));
 })();

@@ -5,9 +5,11 @@ the page decodes the stems itself and does the spatialization with Web
 Audio. Anyone with a modern browser and headphones can use it.
 
 The two rigs are separate programs used side by side, but they share on
-purpose: the same stems, layout, motion math and setup file format, and one
-file outright - the Pd rig's control page runs `js/hands.js` from here (the
-bridge serves it at `/shared/hands.js`), so keep that file standalone.
+purpose: the same stems, layout, motion math and setup file format, and some
+files outright - the Pd rig's control page runs `js/hands.js`, `effects.js`,
+`ui.js`, `radar.js`, `perform.js` and `performui.js` from here (the bridge
+serves them under `/shared/`), and the bridge itself loads `perform.js`,
+`events.js`, `beats.js` and `livemotion.js`, so keep those standalone.
 `js/stems.js`'s naming rule and `../pipeline/showfile.py`'s NAME_RULES are
 two copies of one table: change both.
 
@@ -70,7 +72,9 @@ changing anything here, run `publish.bat` to push the update.
    the default playback device - the rig's `quad_pan.pd`, speakers at ±45
    and ±135 degrees) or *5.1* (the sound card set to 5.1 speakers: the quad
    mix plus a centre speaker for the stems you tick and a sub for everything
-   below 120 Hz), and *Swap L/R* (sound and LED strip together).
+   below 120 Hz), and *Swap L/R* (sound and LED strip together). For speakers,
+   *Ambience to rears* sends the side of the mix (left minus right: the room
+   and reverb of the recordings) to the rear pair as well, whatever moves.
 7. **Hand Tracking (camera)** turns on the webcam and tracks up to two
    hands (MediaPipe, on-device - no video leaves the page). The camera
    frame is the room seen from above with you in the middle: your hand is
@@ -86,7 +90,27 @@ changing anything here, run `publish.bat` to push the update.
 8. **●** records exactly what you hear (after L/R swap) as a WAV, or as an
    MP3 (*Record as*: LAME in the page, `js/mp3.js`, fetched from jsDelivr
    the first time).
-9. **LED strip** (desktop, below the panner choice): a WLED strip around
+9. **Perform** (first button of the bar) shows the whole stage on one
+   screen: scenes (Front, Waves, Voice, Around, Beat, Space, Chase, and
+   Upmix - every stem where the stereo mix has it, opened out around you),
+   pads that spin, scatter or throw single groups in time with the beat (tap =
+   on, hold = only while held), amount, speed, room, your presets and the
+   master. Keys 1-9, Q W E R, T (tap tempo), 0 (stop all).
+10. **Live separate** (PC only) splits a browser tab, a sound input or a link
+   into Vocals, Drums, Bass and Other *while it plays*, and those four move
+   like any stem. SpatialStage Helper 1.4 does the work; its panel gets the
+   separator the first time (about 70 MB). The sound comes about a fifth of
+   a second behind the picture. The model (StemgenRT) is free for
+   **non-commercial use only**: not for paid shows.
+11. **Synth** (last button of the bar, or INSTRUMENT on an added stem's card)
+   plays a synthesiser along with the song: Pad, Lead, Bass, Pluck, Keys or
+   a drum kit, from a MIDI keyboard (Chrome and Edge; press Connect), the
+   keys and pads in the panel, or A to K on the computer's keyboard. The
+   stem's motion turns its sound, and so does the tilt of the phone that
+   moves it. It finds the song's key for the chord pads and *Only notes in
+   the key*, and the arpeggiator keeps to the song's beat. A hardware knob
+   is assigned with the CC button next to each slider.
+12. **LED strip** (desktop, below the panner choice): a WLED strip around
    you lights in each stem's direction and colour - the rig's LED renderer,
    with the same per-stem colour/width/trail panel (LED button on each
    card). Browsers cannot send UDP, so the frames go through SpatialStage
@@ -138,8 +162,23 @@ once on their own PC (Windows 10/11 64-bit for now). The page talks to it on
   own folder. Splits run at below-normal priority in a separate process
   that is killed on cancel and exits if the helper is closed.
 
+- **Live separate** (helper 1.4): `helper/live_separate.py` runs three small
+  networks, each in its own thread, on sound the page sends over a
+  WebSocket. Before it starts it times them, beside whatever the PC is
+  doing; with less than a fifth of their time to spare the page starts in
+  *Light* (Full by hand is tried all the same), and it also drops to Light
+  after four bad seconds out of fifteen. On the author's Ryzen 5 3400G the
+  web app gets Light only, and even that is tight: the page's own audio
+  graph uses the processor's memory cache like two busy threads, which
+  slows the networks by half. The Pd rig's Live separate does better on
+  such a PC. Measured with one process per network as well: no better, so
+  it stays threads. Since 1.4.1 the stems are not the networks' output as
+  it is but the sound itself, split by soft masks (as the rig's `livesep~`
+  does): the networks' 8-bit hash on every kick, and its opposite in Other,
+  buzzed on every speaker once the stems were spread. 20 ms more delay.
+
 Source is in `helper/` (`spatialstage_helper.py`, `separate_worker.py`,
-`install.ps1`, `uninstall.ps1`); `helper/build-zip.ps1` packs the download,
+`drums_worker.py`, `live_separate.py`, `install.ps1`, `uninstall.ps1`); `helper/build-zip.ps1` packs the download,
 and `serve.bat` / `publish.bat` run it so the zip always matches the code.
 
 ## What matches the Pd rig, what differs
@@ -180,6 +219,13 @@ stem splitter's Mac/Linux installers (the helper code itself is portable).
     js/motion.js   stem-control / blend-mixer / preset-source / tempo-source / fft-source / smooth-azimuth
     js/songs.js    file scanning + on-demand decoding
     js/hands.js    camera + MediaPipe hand landmarks -> pinch/fist gestures
+    js/live.js     Live separate: the sound to the helper and back (audio worklet + worker)
+    js/livemotion.js  beat, Follow and Sections heard live (shared with the rig's bridge)
+    js/perform.js  Perform's scenes, pads and beat clock (shared with the rig's bridge)
+    js/performui.js  the Perform window; js/radar.js, js/ui.js: radar and control rules (shared with the rig's page)
+    js/synth.js    Instruments: sounds, motion links, scale, chords, arpeggio, knobs (shared with the rig's bridge)
+    js/synthui.js  the Instruments panel (shared with the rig's page); js/synthweb.js  its sound here and Web MIDI
+    js/keys.js     finds a song's key (shared with the rig's bridge)
     js/helper.js   client for SpatialStage Helper (the local stem splitter + LED relay)
     js/setups.js   stem setups: presets, song-attached, the shared export format
     js/sensor.js   phone heading, compass/gyro, turn calibration (the rig's code)

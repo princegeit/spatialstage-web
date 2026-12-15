@@ -84,6 +84,21 @@
       if (!r.ok) { const b = await r.json().catch(() => ({})); throw new Error(b.error || 'the helper answered ' + r.status); }
     },
 
+    // Helper 1.3+: the audio of a link (YouTube, ...) for an input stem, downloaded by yt-dlp.
+    startOnline: (url) => json('/online?url=' + encodeURIComponent(url), { method: 'POST' }, 15000),
+    online: (id) => json('/online/' + id),
+    async onlineAudio(id) {
+      const r = await call('/online/' + id + '/audio', {}, 300000);
+      if (!r.ok) throw new Error('the helper has not downloaded it');
+      return r.arrayBuffer();
+    },
+    dropOnline: (id) => json('/online/' + id, { method: 'DELETE' }),
+
+    // Helper 1.4+: live separation (js/live.js). live(): { installed, installing, message, error, running }.
+    live: () => json('/live'),
+    installLive: () => json('/live/install', { method: 'POST' }, 15000),
+    get liveUrl() { return BASE.replace('http', 'ws') + '/live/stream'; },
+
     // The helper's cache key: a hash of the file's bytes, so a song is
     // recognised as already split however it is named or wherever it
     // comes from. crypto.subtle only exists on https / localhost / file
