@@ -6,14 +6,17 @@
 //
 // `host` is what differs:
 //   songs()          async: [{ name, title, duration, bpm, confidence, level, drumsIn, drumsOut, stems }]
-//                    (name is what play() takes; everything after title may be null)
+//                    (name is what play() takes; everything after title may be null; unsplit: it has no stems)
 //   now()            { song (a name, or null), playing, position }
 //   play(name)       load a song and start it from the top        seek(seconds)      pause()
 //   gain(g)          0..1 on top of the master volume, so a fade never touches the user's own level
 //   key()            async: the Gemini API key, or ''
 //   changed()        view() is different: show it
 //   url              optional: another address for the API (tests)
-//   mix(songs, { seconds })   optional: the songs overlapped (djmix.js), as an object:
+//   check(songs)     optional, async: for each song with guests null, or why its guests cannot go on it
+//   mix(songs, { seconds, note(k, why) })   optional: the songs overlapped (djmix.js), as an object. A song may have
+//                    guests: [{ song, stems }], whose stems replace its own (a mashup, djmash.js); note: song k's
+//                    guests did not fit, so it plays as it is
 //       start()      async: resolves when it plays (what played before goes on until then), rejects if it cannot
 //       now()        { i: which song, over: it has ended, mine: it is still what plays }
 //       skip()       jump to where the next song comes in; false if there is none yet
@@ -37,27 +40,34 @@
   const PROMPT = `You are the DJ inside SpatialStage, chatting with its user. You choose songs from the user's own library and play them with your tools.
 
 Facts:
-- The library is listed below: title | BPM | length | energy. "?" means not analysed yet. Use only titles from it, exactly as written. A BPM under 90 is often half the real tempo (68 can be 136).
+- The library is listed below: title | BPM | length | energy | vocals. "?" means not analysed yet. Use only titles from it, exactly as written. A BPM under 90 is often half the real tempo (68 can be 136).
 - You cannot hear the songs. Never describe how a song sounds or guess its genre as if you knew; you may say a choice is based on the title or artist.
 - The songs of a set overlap like a DJ mix: matched in tempo and on the beat where both have a steady kick and their BPM are within 8% of each other, with drums and bass changing over on a bar line; otherwise a plain crossfade. Preparing it takes from some seconds to a minute; what is playing goes on until then. So right after play_set, say the mix is coming, not that it plays.
 - With overlap false the songs just follow each other with a fade. Use it only if the user asks for no overlap.
-- It cannot put a stem of one song on top of another song (a mashup) yet. Say so if asked.
+- You can make mashups: play_set with "mashups" puts stems of one song in place of the same stems of another, on its beat and in its key (tempo and key are adjusted for you). Stems: vocals, drums, bass, guitar, piano, other. The song named in "on" keeps all its other stems. Both songs need a steady beat, and their BPM must be within 12% of each other, or of half or double. If they do not fit you get an error: try other songs, at most twice, then tell the user why.
+- For a vocal mashup take the vocals from a song whose "vocals" in the library is "clear", and put them on a song with a steady beat. A song that is "not split" has no stems and cannot be part of a mashup.
 
 How to act:
 - Asked to play something: call play_set right away with a sensible choice, 5 songs for a mix unless told otherwise, one song if one was asked for. Neighbouring songs should be close in BPM, within 5% if possible, or half or double. Do not ask for permission first.
+- Asked for a mashup, or to mix stems of different songs: one mashup unless told otherwise. It needs no second song in "titles".
 - "Next", "stop", "what is playing": use the tools.
 - Only say something is playing if a tool result says so.
 - Answer in the user's language, in one to three short sentences of plain text, no markdown. The window already shows the running order, so do not repeat it.`;
 
+  const STEMS = ['vocals', 'drums', 'bass', 'guitar', 'piano', 'other'];
   const str = (description) => ({ type: 'STRING', description });
   const TOOLS = [
     { name: 'play_set', description: 'Play these songs, in this order, instead of whatever is playing.',
-      parameters: { type: 'OBJECT', properties: { titles: { type: 'ARRAY', items: { type: 'STRING' }, description: 'Titles exactly as in the library.' }, seconds_per_song: { type: 'NUMBER', description: 'Cut every song to this many seconds, for a quick preview. Leave out for whole songs.' }, overlap: { type: 'BOOLEAN', description: 'Default true.' } }, required: ['titles'] } },
+      parameters: { type: 'OBJECT', properties: { titles: { type: 'ARRAY', items: { type: 'STRING' }, description: 'Titles exactly as in the library.' }, seconds_per_song: { type: 'NUMBER', description: 'Cut every song to this many seconds, for a quick preview. Leave out for whole songs.' }, overlap: { type: 'BOOLEAN', description: 'Default true.' },
+        mashups: { type: 'ARRAY', description: 'Stems of one song in place of those of another. Leave out for songs as they are.', items: { type: 'OBJECT', properties: { on: str('A song from titles: the one that plays.'), from: str('Title of the song the stems come from. It does not have to be in titles.'), stems: { type: 'ARRAY', items: { type: 'STRING', enum: STEMS } } }, required: ['on', 'from', 'stems'] } } }, required: ['titles'] } },
     { name: 'skip_song', description: 'Fade to the next song of the set that is playing.' },
     { name: 'stop_music', description: 'End the set and pause the music.' },
     { name: 'now_playing', description: 'What is playing, how far in, and what is left of the set.' },
     { name: 'inspect_song', description: 'BPM, length and when each stem of one song plays.', parameters: { type: 'OBJECT', properties: { title: str('Title as in the library.') }, required: ['title'] } },
   ];
+
+  // How much of a voice a song has, from the beat analysis: '?' where that was not done.
+  const voice = (s) => { if (s.unsplit) return 'not split'; const v = s.stems && s.stems.vocals ? s.stems.vocals.level : s.stems ? 0 : null; return v === null || v === undefined ? '?' : v >= 0.3 ? 'clear' : v >= 0.12 ? 'some' : 'none'; };
 
   // Where a song of a set starts and ends, and how long its fades are.
   function plan(song, first, seconds) {
@@ -101,7 +111,7 @@ How to act:
         if (s && s.phase === 'mix') await this._fadeOut('The mix has ended.');
         else this.end(s && s.mix ? 'The mix was called off.' : 'The mix has ended. The song that was on keeps playing.');
       }
-      if (Array.isArray(m.play)) { const r = await this.play(m.play, m.seconds, m.overlap); if (r.error) this.note(r.error); }
+      if (Array.isArray(m.play)) { const r = await this.play(m.play, m.seconds, m.overlap, m.mashups); if (r.error) this.note(r.error); }
       if (typeof m.say === 'string' && m.say.trim()) await this.say(m.say.trim().slice(0, 1000));
     }
 
@@ -132,7 +142,7 @@ How to act:
       if (!key) throw new Error('The DJ needs a Gemini API key.');
       const songs = await this.host.songs();
       if (!songs.length) throw new Error('There are no songs to play yet. Add some first.');
-      const list = songs.slice(0, MAX_SONGS).map((s) => `${s.title} | ${s.bpm ? Math.round(s.bpm * 10) / 10 : '?'} | ${time(s.duration)} | ${s.level ? s.level.toFixed(1) : '?'}`).join('\n');
+      const list = songs.slice(0, MAX_SONGS).map((s) => `${s.title} | ${s.bpm ? Math.round(s.bpm * 10) / 10 : '?'} | ${time(s.duration)} | ${s.level ? s.level.toFixed(1) : '?'} | ${voice(s)}`).join('\n');
       const system = `${PROMPT}\n\nLibrary (${songs.length} songs${songs.length > MAX_SONGS ? `, the first ${MAX_SONGS} shown` : ''}):\n${list}`;
       this.turns.push({ role: 'user', parts: [{ text }] });
       // Keep the last few questions with everything that belongs to them: a call without its result is refused.
@@ -201,7 +211,7 @@ How to act:
 
     async _tool(name, a) {
       try {
-        if (name === 'play_set') return await this.play(a.titles, a.seconds_per_song, a.overlap);
+        if (name === 'play_set') return await this.play(a.titles, a.seconds_per_song, a.overlap, a.mashups);
         if (name === 'skip_song') return this.skip();
         if (name === 'stop_music') { this.end(); this.host.pause(); return { ok: 'paused' }; }
         if (name === 'now_playing') {
@@ -228,22 +238,48 @@ How to act:
 
     /* ---- the set ---- */
 
-    async play(titles, seconds, overlap) {
+    async play(titles, seconds, overlap, mashups) {
       const all = await this.host.songs(), songs = [], missing = [];
       for (const t of (Array.isArray(titles) ? titles : []).slice(0, 50)) { const s = this._find(all, t); if (s) songs.push(s); else missing.push(String(t)); }
       if (!songs.length) return { error: missing.length ? 'Not in the library: ' + missing.join(', ') : 'No songs given.' };
       seconds = Math.max(0, Number(seconds) || 0);
+      const wrong = await this._addGuests(all, songs, mashups);
+      if (wrong) return { error: wrong };
       if (this.set) { if (this.set.mix) this.set.mix.cancel(); this._setGain(1); }
-      const mix = this.host.mix && overlap !== false && songs.length > 1;
+      const mix = this.host.mix && (songs.some((s) => s.guests) || (overlap !== false && songs.length > 1));
       if (mix) this._mix(songs, seconds);
       else { this.set = { songs, i: -1, seconds }; this._next(); }
       if (!this._timer) this._timer = setInterval(() => this._tick(), TICK_MS);
       return Object.assign({ [mix ? 'being_prepared' : 'playing']: songs.map((s) => s.title) }, missing.length ? { not_in_library: missing } : {});
     }
 
+    // Puts the guests of the mashups on the songs of a set. Returns what is wrong with them, if anything.
+    async _addGuests(all, songs, mashups) {
+      if (!Array.isArray(mashups) || !mashups.length) return null;
+      if (!this.host.mix) return 'Mashups need more memory than a phone has. They work on a computer.';
+      const beat = (b) => { while (b < 90) b *= 2; while (b >= 180) b /= 2; return b; };
+      for (const m of mashups.slice(0, 20)) {
+        const on = this._find(all, m && m.on), from = this._find(all, m && m.from), stems = STEMS.filter((s) => m && Array.isArray(m.stems) && m.stems.includes(s));
+        if (!on || !from) return 'Not in the library: ' + String(m && (on ? m.from : m.on));
+        if (on === from) return 'A mashup needs two different songs.';
+        for (const s of [on, from]) if (s.unsplit) return s.title + ' is not split into stems, so it cannot be part of a mashup.';
+        if (!stems.length) return 'Say which stems: ' + STEMS.join(', ') + '.';
+        const i = songs.findIndex((s) => s.name === on.name);
+        if (i < 0) return on.title + ' is not in titles.';
+        const apart = on.bpm && from.bpm && on.confidence > 0.6 && from.confidence > 0.6 ? Math.abs(Math.log2(beat(on.bpm) / beat(from.bpm))) : 0;
+        if (Math.min(apart, 1 - apart) > Math.log2(1.125)) return `${on.title} (${Math.round(on.bpm)} BPM) and ${from.title} (${Math.round(from.bpm)} BPM) are too far apart in tempo.`;
+        const s = songs[i], names = stems.length > 1 ? stems.slice(0, -1).join(', ') + ' and ' + stems[stems.length - 1] : stems[0];
+        songs[i] = Object.assign({}, s, { title: `${s.title} + ${names} of ${from.title}`, plain: s.plain || s.title, guests: [...(s.guests || []), { song: from, stems }] });
+      }
+      if (!this.host.check) return null;
+      const with_ = songs.filter((s) => s.guests), no = await this.host.check(with_), k = no.findIndex(Boolean);
+      return k < 0 ? null : `${with_[k].title}: ${no[k]}.`;
+    }
+
     // The songs overlapped: the host renders them and says when they play.
     async _mix(songs, seconds) {
-      const s = this.set = { songs, i: -1, phase: 'prepare', mix: this.host.mix(songs, { seconds }) };
+      const s = this.set = { songs, i: -1, phase: 'prepare', mix: null };
+      s.mix = this.host.mix(songs, { seconds, note: (k, why) => { if (this.set === s) { songs[k] = Object.assign({}, songs[k], { title: songs[k].plain, guests: null }); this.note(`${songs[k].title} plays as it is: ${why}.`); } } });
       this.host.changed();
       try {
         await s.mix.start();
@@ -252,8 +288,9 @@ How to act:
       } catch (e) {
         if (this.set !== s) return;
         s.mix.cancel();
-        this.note('Could not overlap these songs (' + (e.message || e) + '), so they follow each other.');
-        this.set = { songs, i: -1, seconds }; this._next();
+        const mashed = songs.some((x) => x.guests);
+        this.note(mashed ? 'Could not make the mashup (' + (e.message || e) + '), so the songs play as they are.' : 'Could not overlap these songs (' + (e.message || e) + '), so they follow each other.');
+        this.set = { songs: songs.map((x) => (x.guests ? Object.assign({}, x, { title: x.plain, guests: null }) : x)), i: -1, seconds }; this._next();
       }
     }
 

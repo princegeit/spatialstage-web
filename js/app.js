@@ -3846,9 +3846,10 @@ function djLearn() {
 }
 // The songs of a set overlapped (js/djweb.js). While they play, the player holds no song of the list. A phone
 // has no memory for it: there the songs follow each other.
-const djMix = isPhone ? undefined : (set, { seconds }) => SSDJWeb.mix({
-  engine, seconds, rate: (engine.ctx && engine.ctx.sampleRate) || 44100,
-  songs: set.map((s) => songs.find((x) => x.name === s.name)),
+const inList = (s) => songs.find((x) => x.name === s.name);
+const djMix = isPhone ? undefined : (set, { seconds, note }) => SSDJWeb.mix({
+  engine, seconds, note, rate: (engine.ctx && engine.ctx.sampleRate) || 44100,
+  songs: set.map((s) => Object.assign({}, inList(s), { guests: (s.guests || []).map((g) => ({ song: inList(g.song), stems: g.stems })) })),
   decode: async (song) => { await engine.ensure(); return SSSongs.decodeSong(song, engine, () => {}); },
   loaded: (name) => {
     loadSeq++; loading = null; songIndex = -1;
@@ -3859,7 +3860,7 @@ const djMix = isPhone ? undefined : (set, { seconds }) => SSDJWeb.mix({
 });
 const dj = new SSDJ.DJ({
   mix: djMix,
-  songs: async () => { djLearn(); return songs.map((s) => Object.assign({ name: s.name, title: s.name, duration: s.duration || null }, djKnown[djId(s)])); },
+  songs: async () => { djLearn(); return songs.map((s) => Object.assign({ name: s.name, title: s.name, duration: s.duration || null, unsplit: canSplit(s) }, djKnown[djId(s)])); },
   now: () => ({ song: loadedSong ? loadedSong.name : null, playing: engine.playing, position: engine.song ? engine.position() : 0 }),
   play: (name) => { const i = songs.findIndex((s) => s.name === name); if (i >= 0) loadSongIndex(i, true); },
   seek: (s) => engine.seek(s),

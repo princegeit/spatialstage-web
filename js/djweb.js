@@ -3,26 +3,31 @@
 // (bridge/dj_worker.js). The songs are decoded as they are needed: at most the part that plays, the next one and
 // one more song are in memory.
 //
-//   mix({ engine, songs, seconds, decode(song), loaded(name), rate })  ->  what dj.js expects of host.mix
+//   mix({ engine, songs, seconds, decode(song), loaded(name), rate, note })  ->  what dj.js expects of host.mix
+//     songs    as the page has them, with guests: [{ song, stems }] for a mashup (djmash.js)
 //     decode   async -> { sampleRate, stems: { stem: [L, R] } }
 //     loaded   the first part is about to replace what plays; the page lets go of its own song
 (function () {
   'use strict';
   const M = window.SSDJMix, PARTS = window.SSStems.DRUM_PARTS, BLOCK = 1 << 16;
-  const SELF = document.currentScript.src.replace(/djweb\.js.*$/, 'djmix.js');
+  const H = window.SSDJMash, WORKER = document.currentScript.src.replace(/djweb\.js.*$/, 'djmash.js');
   const breathe = () => new Promise((r) => { const c = new MessageChannel(); c.port1.onmessage = () => { c.port1.close(); r(); }; c.port2.postMessage(0); });
 
-  // Finding the kick takes seconds of computing, so it is done in a worker, from the drums' two ends.
-  function measure(src) {
+  // The heavy computing is done in a worker (djmash.js).
+  function work(job, transfer) {
     return new Promise((resolve, reject) => {
-      const w = new Worker(SELF), n = Math.min(src.frames, Math.ceil(src.rate * (M.LOOK_S + 1))), end = src.frames - n;
-      const cut = (from) => [2, 3].map((ch) => { const a = new Float32Array(n); src.read(ch, from, n, a); return a; });
-      const done = (f, v) => { w.terminate(); f(v); };
-      w.onmessage = (e) => done(resolve, e.data);
-      w.onerror = (e) => done(reject, new Error(e.message || 'the beat finder failed'));
-      const head = cut(0), tail = cut(end);
-      w.postMessage({ rate: src.rate, frames: src.frames, n, end, head, tail }, [...head, ...tail].map((a) => a.buffer));
+      const w = new Worker(WORKER), done = (f, v) => { w.terminate(); f(v); };
+      w.onmessage = (e) => (e.data.no ? done(reject, new Error(e.data.no)) : done(resolve, e.data.ok));
+      w.onerror = (e) => done(reject, new Error(e.message || 'the mixer failed'));
+      w.postMessage(job, transfer);
     });
+  }
+  // Finds the kick, from the drums' two ends.
+  function measure(src) {
+      const n = Math.min(src.frames, Math.ceil(src.rate * (M.LOOK_S + 1))), end = src.frames - n;
+      const cut = (from) => [2, 3].map((ch) => { const a = new Float32Array(n); src.read(ch, from, n, a); return a; });
+      const head = cut(0), tail = cut(end);
+      return work({ op: 'measure', rate: src.rate, frames: src.frames, n, end, head, tail }, [...head, ...tail].map((a) => a.buffer));
   }
 
   // A decoded song as djmix reads it. Each stem is { off, L, R }: once a part is rendered only its tail is kept.
@@ -53,15 +58,27 @@
     };
   }
 
-  function mix({ engine, songs, seconds, decode, loaded, rate }) {
+  function mix({ engine, songs, seconds, decode, loaded, rate, note = () => {} }) {
     const S = songs.map(() => ({})), NAME = 'DJ mix', parts = [];
     let off = false, plan = null, cur = -1, song = null;
     const alive = () => { if (off) throw new Error('called off'); };
     async function need(k) {                           // song k decoded and measured
       if (k >= S.length || S[k].src) return;
-      const d = await decode(songs[k]); alive();
-      if (d.fallback) throw new Error(d.fallback);
-      S[k].src = source(d); S[k].m = await measure(S[k].src); alive();
+      const load = async (song) => { const d = await decode(song); alive(); if (d.fallback) throw new Error(d.fallback); const src = source(d), m = await measure(src); alive(); return { src, m }; };
+      const hear = async (s) => { const e = new H.Ear(s.src.rate); for (let at = 0; at < s.src.frames; at += 3 * BLOCK) { e.push(s.src, at, Math.min(BLOCK, s.src.frames - at)); await breathe(); alive(); } return Object.assign(s, e.done()); };
+      const base = await load(songs[k]), guests = songs[k].guests || [];
+      if (guests.length) await hear(base);
+      for (const g of guests) {
+        try {
+          const { src, m, rms, key } = await hear(await load(g.song)), st = src.st.map((s, i) => (s && g.stems.includes(M.STEMS[i]) ? [s.L, s.R] : null));
+          const plain = st.map((s) => s && s.map((a) => (a.byteLength === a.buffer.byteLength ? a : a.slice())));     // only whole buffers can be handed over
+          const seen = new Set(); plain.forEach((s) => { if (s && s[0].buffer === s[1].buffer) s[1] = s[1].slice(); if (s) s.forEach((a) => seen.add(a.buffer)); });
+          const r = await work({ op: 'mash', base: { m: base.m, rms: base.rms, key: base.key, rate: base.src.rate, frames: base.src.frames }, guest: { st: plain, rate: src.rate, frames: src.frames, m, rms, key }, stems: g.stems, preview: seconds > 0 }, [...seen]);
+          for (const s of Object.keys(r.audio)) base.src.st[M.STEMS.indexOf(s)] = { off: 0, L: r.audio[s][0], R: r.audio[s][1] };
+          base.m = H.shorten(base.m, r.end);
+        } catch (e) { alive(); note(k, e.message); }
+      }
+      Object.assign(S[k], base);
     }
     // Where part k goes only depends on the songs up to k + 1, so the set is planned as far as it is known.
     async function build(k) {

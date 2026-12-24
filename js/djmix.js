@@ -207,8 +207,5 @@
   const api = { STEMS, LOOK_S, measure, plan, render, gains, grid, attacks };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else if (typeof window !== 'undefined') window.SSDJMix = api;
-  else self.onmessage = ({ data: d }) => {                     // djweb.js's worker: the drums' two ends -> measure
-    const read = (ch, from, n, out) => { const late = from >= d.end && d.end > 0, x = (late ? d.tail : d.head)[ch - 2], a = from - (late ? d.end : 0); for (let i = 0; i < n; i++) out[i] = x[a + i] || 0; };
-    self.postMessage(measure({ rate: d.rate, frames: d.frames, read }, {}));
-  };
+  else self.SSDJMix = api;                                     // in the worker djmash.js
 })();
