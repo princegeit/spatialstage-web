@@ -146,7 +146,10 @@ How to act:
     // Once a second: the clock of the window, and new suggestions when another song plays.
     async _watch() {
       const n = this.host.now();
-      if (!n.playing && !this._was) return;
+      if (!n.playing && !this._was) {                 // quiet: ideas for a first song, once
+        if (!this.tips.length && this.host.facts().done && !(Date.now() - this._looked < 10000)) { this._looked = Date.now(); await this.think(); }
+        return;
+      }
       this._was = n.playing;
       const s = this.set, on = s && s.i >= 0 && s.songs[s.i] ? s.songs[s.i].name : n.song;
       if (on !== this._tipsFor) await this.think();
