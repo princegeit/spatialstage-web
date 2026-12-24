@@ -52,7 +52,7 @@ How to act:
 - Asked for a mashup, or to mix stems of different songs: one mashup unless told otherwise. It needs no second song in "titles".
 - "Next", "stop", "what is playing": use the tools.
 - Only say something is playing if a tool result says so.
-- Answer in the user's language, in one to three short sentences of plain text, no markdown. The window already shows the running order, so do not repeat it.`;
+- Answer in the language of the user's last message (English if it could be several), in one to three short sentences of plain text, no markdown. The window already shows the running order, so do not repeat it.`;
 
   const STEMS = ['vocals', 'drums', 'bass', 'guitar', 'piano', 'other'];
   const str = (description) => ({ type: 'STRING', description });
