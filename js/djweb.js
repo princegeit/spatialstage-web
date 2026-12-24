@@ -7,6 +7,8 @@
 //     songs    as the page has them, with guests: [{ song, stems }] for a mashup (djmash.js)
 //     decode   async -> { sampleRate, stems: { stem: [L, R] } }
 //     loaded   the first part is about to replace what plays; the page lets go of its own song
+//     after, join   see dj.js: the first song goes on from the middle, taking over from what plays on a sample
+//   facts(song, decode)  -> djmash.js facts, for the suggestions
 (function () {
   'use strict';
   const M = window.SSDJMix, PARTS = window.SSStems.DRUM_PARTS, BLOCK = 1 << 16;
@@ -58,7 +60,16 @@
     };
   }
 
-  function mix({ engine, songs, seconds, decode, loaded, rate, note = () => {} }) {
+  async function facts(song, decode) {
+    const d = await decode(song); if (d.fallback) return null;
+    const src = source(d), m = await measure(src), e = new H.Ear(src.rate);
+    for (let at = 0; at < src.frames; at += 5 * BLOCK) { e.push(src, at, Math.min(BLOCK, src.frames - at)); await breathe(); }
+    return H.facts(m, e.done());
+  }
+
+  function mix({ engine, songs, seconds, decode, loaded, rate, note = () => {}, after, join }) {
+    // Where the first song takes over: { song: the engine's, at: seconds in it, resume (djmix.js) }
+    const from = after ? after.exit() : join ? { song: engine.song, at: 0, resume: null } : null, SOON = 3;
     const S = songs.map(() => ({})), NAME = 'DJ mix', parts = [];
     let off = false, plan = null, cur = -1, song = null;
     const alive = () => { if (off) throw new Error('called off'); };
@@ -77,6 +88,15 @@
           for (const s of Object.keys(r.audio)) base.src.st[M.STEMS.indexOf(s)] = { off: 0, L: r.audio[s][0], R: r.audio[s][1] };
           base.m = H.shorten(base.m, r.end);
         } catch (e) { alive(); note(k, e.message); }
+      }
+      if (!k && from) {
+        if (join) {
+          const b = base.m.bIn; let t = engine.position() + 12;                             // on a bar line, once this part is rendered
+          if (b) t = b.edge + Math.ceil((t - b.edge) / (4 * b.P)) * 4 * b.P;
+          from.at = Math.round(t * rate) / rate; from.resume = { start: 0, inLen: 0, from: from.at };
+        }
+        base.m = Object.assign({}, base.m, { resume: from.resume });
+        if (join && !M.exit(base.m, M.plan([base.m], { rate })[0], { rate })) throw new Error('that song is nearly over');
       }
       Object.assign(S[k], base);
     }
@@ -100,13 +120,13 @@
         if (tail) src.keep(i, tail.s * src.rate, (tail.s + tail.n / rate * tail.r0) * src.rate); else src.drop(i);
       }
       if (k) S[k - 1].src = null;
-      return parts[k] = { at: p.at / rate, over: p.into ? p.into.len : 0, beat: !!(p.into && p.into.beat), end: (p.at + p.frames) / rate, song: { name: NAME, buffers, duration: p.frames / rate, envelopes: {}, curves: {}, beats: null } };
+      return parts[k] = { at: p.at / rate, over: p.into ? p.into.len : 0, beat: !!(p.into && p.into.beat), bars: (p.into && p.into.bars) || 0, next: p.tail ? { over: p.tail.len, beat: p.tail.beat, bars: p.tail.bars || 0 } : null, exit: M.exit(S[k].m, p, { seconds, rate }), end: (p.at + p.frames) / rate, song: { name: NAME, buffers, duration: p.frames / rate, envelopes: {}, curves: {}, beats: null } };
     }
     const follow = (k) => { cur = k; song = parts[k].song; if (k) parts[k - 1].song = null; };
     async function rest() {
       try {
         for (let k = 1; k < S.length; k++) {
-          while (cur < k - 1) { alive(); if (engine.song !== song) return; await new Promise((r) => setTimeout(r, 200)); }
+          while (cur < k - 1) { alive(); if (cur >= 0 ? engine.song !== song : engine.song !== from.song && engine.song !== parts[0].song) return; await new Promise((r) => setTimeout(r, 200)); }
           const p = await build(k);
           if (engine.song !== song) return;
           engine.queueSong(p.song, () => follow(k));
@@ -115,15 +135,36 @@
     }
     let failed = false;
     const known = () => parts.filter(Boolean);
-    const pos = () => parts[cur].at + engine.position();
+    const waiting = () => !!from && cur < 0;           // the song before is still on, until from.at
+    const pos = () => (waiting() ? engine.position() - from.at : parts[cur].at + engine.position());
     const now = () => {
       const t = pos(); let i = 0; known().forEach((p, k) => { if (t >= p.at + p.over / 2) i = k; });
-      const mine = engine.song === song, last = cur === S.length - 1 || failed;
-      return { i, mine, over: mine && last && t >= parts[cur].end - 0.4 && !engine.hasNext() };
+      if (waiting()) i = 0;
+      const mine = engine.song === (waiting() ? from.song : song), last = !waiting() && (cur === S.length - 1 || failed), p = parts[i], q = parts[i + 1];
+      const n = p.next && { at: p.end, over: p.next.over, beat: p.next.beat, bars: p.next.bars }, x = i && t < p.at + p.over ? { k: i, x: (t - p.at) / p.over, beat: p.beat, bars: p.bars } : q && t >= q.at ? { k: i + 1, x: (t - q.at) / q.over, beat: q.beat, bars: q.bars } : null;
+      const e = exitOf(i);
+      return { i, mine, over: mine && last && t >= parts[cur].end - 0.4 && !engine.hasNext(), into: x, next: n && { in: n.at - t, over: n.over, beat: n.beat, bars: n.bars }, left: i === S.length - 1 ? p.end - t : null, room: e ? e.at - engine.position() - SOON - 12 : null };
     };
+    // The place in the engine's song from where on the rest can be made anew.
+    const exitOf = (i) => {
+      if (waiting()) return from.at > engine.position() ? from : null;
+      const p = parts[i]; if (i !== cur || !p.exit) return null;
+      const at = p.exit.frames / rate; return at > engine.position() ? { song, at, resume: p.exit.resume } : null;
+    };
+    const late = () => Object.assign(new Error('it was too late for this song'), { late: true });
     return {
-      now, parts,
+      now, parts, exit: () => exitOf(now().i),
       async start() {
+        if (from) {
+          if (!from.song) throw late();
+          if (join && (!engine.ctx || engine.ctx.sampleRate !== rate)) throw new Error('the sound card changed');
+          const p = await build(0);
+          if (engine.song !== from.song) throw new Error('another song was picked');
+          if (from.at - engine.position() < 0.5) throw late();
+          if (after) after.cancel();
+          engine.queueSong(p.song, () => { if (join) loaded(NAME); follow(0); }, from.at);
+          rest(); return;
+        }
         const p = await build(0);
         loaded(NAME); await engine.playBuffers(p.song); follow(0);
         rest();
@@ -134,8 +175,8 @@
         if (k === cur) engine.seek(p.over / 2); else if (!engine.toNext(p.over / 2)) return false;
         return true;
       },
-      cancel() { off = true; if (engine.song === song) engine.queueSong(null); },
+      cancel() { off = true; if (engine.song && (engine.song === song || (waiting() && parts[0] && engine.next && engine.next.song === parts[0].song))) engine.queueSong(null); },
     };
   }
-  window.SSDJWeb = { mix };
+  window.SSDJWeb = { mix, facts };
 })();

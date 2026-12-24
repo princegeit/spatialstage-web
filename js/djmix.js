@@ -8,6 +8,9 @@
 //   measure(src, meta)                           -> what plan needs to know of a song, once src is gone
 //   const p = plan([measure...], { seconds, rate }) -> [{ from, at, frames, tail, segs, into }]: see below
 //   render(songs, p, k, from, n, out)            -> frames from..from+n of part k, out = 12 Float32Arrays
+//   exit(m, p[k], { seconds, rate })             -> { frames, resume } or null: the last place in part k that sounds the
+//        same whatever song comes next. A set can be planned anew from there, with that song first:
+//        plan([Object.assign({}, m, { resume }), ...]) starts with the very next sample.
 //
 // Part k runs from where song k comes in to where song k+1 does, so the parts follow each other without a gap,
 // and only two songs are ever needed at once. While two songs overlap both run at the tempo half way between
@@ -93,15 +96,30 @@
     return { dur, rate: src.rate, bIn, bOut, drumsOut: bOut ? Math.min(bOut.edge, dur - 0.05) : clamp(meta.drumsOut || dur, 1, dur - 0.05) };
   }
 
+  function exit(m, part, { seconds = 0, rate = 44100 } = {}) {
+    const was = m.resume || { start: part.from, inLen: part.into ? part.into.len * part.segs[0].r0 : 0 }, bars = seconds > 0 ? 8 : BARS, g = m.bOut;
+    // The earliest the next song could come in, and before that the longest glide to its tempo.
+    let next = m.drumsOut - FADE_S; if (g) next = Math.min(next, g.edge - bars * 4 * g.P);
+    if (seconds > 0) next = Math.min(next, was.start + Math.max(20, seconds) - (g ? 4 * g.P : 0));
+    const left = next - was.start - was.inLen, bar = 4 * ((m.bIn && m.bIn.P) || 0.5), at = next - Math.min(GLIDE_BARS * bar, left * 0.42) - 0.3;
+    let n = 0;
+    for (const s of part.segs) {
+      const len = s.n / rate;
+      if (s.r0 === 1 && s.r1 === 1 && at > s.s + 0.5 && at < s.s + len) { const i = Math.floor((at - s.s) * rate); return { frames: n + i, resume: { start: was.start, inLen: was.inLen, from: s.s + i / rate } }; }
+      n += s.n;
+    }
+    return null;
+  }
+
   function plan(songs, { seconds = 0, rate = 44100 } = {}) {
     const bars = seconds > 0 ? 8 : BARS;
     const S = songs.map((m) => Object.assign({}, m, { start: 0, inLen: 0, rIn: 1, rOut: 1 }));
     const trans = [];
     // A preview starts 8 bars before the kick, not in a long intro.
     const early = (g) => (seconds > 0 && g ? Math.max(0, g.edge - 32 * g.P) : 0);
-    if (S.length) S[0].start = early(S[0].bIn);
+    if (S.length) { const r = S[0].resume; if (r) { S[0].start = r.start; S[0].inLen = r.inLen; } else S[0].start = early(S[0].bIn); }
     for (let k = 0; k + 1 < S.length; k++) {
-      const A = S[k], B = S[k + 1], after = A.start + A.inLen + 1;
+      const A = S[k], B = S[k + 1], after = Math.max(A.start + A.inLen, A.resume ? A.resume.from : 0) + 1;
       let t = null;
       const ga = A.bOut, gb = B.bIn;
       if (ga && gb && Math.abs(Math.log(ga.P / gb.P)) <= 2 * MAX_SHIFT) {
@@ -124,13 +142,13 @@
     let at = 0;
     return S.map((s, k) => {
       const tin = trans[k - 1], tout = trans[k], segs = [];
-      let pos = s.start;
+      let pos = s.resume ? s.resume.from : s.start;
       const add = (src, r0, r1) => { if (src <= 0) return; const n = Math.max(1, Math.round(2 * src / (r0 + r1) * rate)); segs.push({ n, s: pos, r0, r1 }); pos += (r0 + r1) / 2 * n / rate; };
       if (tin) { segs.push({ n: tin.frames, s: pos, r0: s.rIn, r1: s.rIn }); pos += s.rIn * tin.frames / rate; }
       let end = tout ? tout.a : s.dur;
       if (!tout && seconds > 0) end = Math.min(end, s.start + s.inLen + Math.max(20, seconds));
-      const left = end - pos, bar = 4 * ((s.bIn && s.bIn.P) || 0.5);
-      const gi = s.rIn === 1 ? 0 : Math.min(GLIDE_BARS * bar, left * 0.4), go = s.rOut === 1 ? 0 : Math.min(GLIDE_BARS * bar, left * 0.4);
+      const left = end - (s.resume ? s.start + s.inLen : pos), bar = 4 * ((s.bIn && s.bIn.P) || 0.5);      // picked up in the middle: as if from its start
+      const gi = s.rIn === 1 ? 0 : Math.min(GLIDE_BARS * bar, left * 0.4), go = s.rOut === 1 ? 0 : Math.min(GLIDE_BARS * bar, left * 0.4, end - pos);
       add(gi, s.rIn, 1);
       const mid = end - go - pos;
       if (mid > 0) {
@@ -204,7 +222,7 @@
     }
   }
 
-  const api = { STEMS, LOOK_S, measure, plan, render, gains, grid, attacks };
+  const api = { STEMS, LOOK_S, MAX_SHIFT, measure, plan, exit, render, gains, grid, attacks };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else if (typeof window !== 'undefined') window.SSDJMix = api;
   else self.SSDJMix = api;                                     // in the worker djmash.js

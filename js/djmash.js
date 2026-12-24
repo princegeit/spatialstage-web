@@ -20,18 +20,19 @@
 
   // Listens to a song: how loud it is, and its key (drums left out, they only blur it).
   class Ear {
-    constructor(rate) { this.chroma = K && new K.Chroma(rate); this.sum = 0; this.n = 0; }
+    constructor(rate) { this.chroma = K && new K.Chroma(rate); this.sum = 0; this.n = 0; this.stem = new Float64Array(6); }
     push(src, from, n) {
       const all = new Float32Array(n), x = new Float32Array(n), mono = new Float32Array(n);
       for (let ch = 0; ch < 12; ch++) {
         src.read(ch, from, n, x);
-        for (let i = 0; i < n; i++) all[i] += x[i];
+        let e = 0; for (let i = 0; i < n; i++) { all[i] += x[i]; e += x[i] * x[i]; }
+        this.stem[ch >> 1] += e / 2;
         if (ch >> 1 !== 1) for (let i = 0; i < n; i++) mono[i] += x[i] / 2;
       }
       for (let i = 0; i < n; i++) this.sum += all[i] * all[i] / 4;
       this.n += n; this.chroma.push(mono);
     }
-    done() { return { rms: Math.sqrt(this.sum / Math.max(1, this.n)), key: K.keyOf(this.chroma.sum) }; }
+    done() { const n = Math.max(1, this.n); return { rms: Math.sqrt(this.sum / n), key: K.keyOf(this.chroma.sum), stems: [...this.stem].map((e) => Math.sqrt(e / n)) }; }
   }
 
   // One tempo through the whole song: { P, t0, edge, end } or null. The two ends were measured apart; if the beat
@@ -45,6 +46,12 @@
     if (n < 32 || Math.abs(a.P / b.P - 1) > 5e-4) return null;
     if (off > (whole ? STEADY_S : 0.2 * a.P)) return null;
     return { P: (b.edge - a.edge) / n, edge: a.edge, end: b.edge };
+  }
+
+  // What djscout.js wants to know of a song, small enough to keep: its beat at both ends, key, and the stems it has.
+  function facts(m, ear) {
+    const r = (v, k) => Math.round(v * k) / k, g = (b) => b && { P: r(b.P, 1e7), edge: r(b.edge, 1e3) }, s = steady(m);
+    return { dur: r(m.dur, 100), in: g(m.bIn), out: g(m.bOut), steady: s && { P: r(s.P, 1e7) }, key: ear.key && { root: ear.key.root, minor: ear.key.minor, confidence: r(ear.key.confidence, 100) }, rms: r(ear.rms, 1e4), stems: ear.stems.map((x) => r(x / (ear.rms || 1), 100)) };
   }
 
   // Semitones to move key b by, to go with key a: the least that makes them the same, relative or a fifth apart.
@@ -141,7 +148,7 @@
     return Object.assign({}, m, { bOut: Object.assign({}, m.bOut, { edge }), drumsOut: edge, dur: Math.min(m.dur, edge + 1) });
   }
 
-  const api = { Ear, mash, fit, shorten, steady, shiftFor, stretch, resample };
+  const api = { MAX_STRETCH, facts, Ear, mash, fit, shorten, steady, shiftFor, stretch, resample };
   if (node) module.exports = api;
   else if (!worker) root.SSDJMash = api;
   else root.onmessage = ({ data: d }) => {

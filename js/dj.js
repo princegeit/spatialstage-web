@@ -2,7 +2,9 @@
 // both rigs: the bridge requires it (songs play in Pd), the web app loads it (songs play in the page).
 // The chat window is djui.js.
 //
-//   const dj = new SSDJ.DJ(host);   dj.handle({ say | play | skip | stop | clear });   dj.view()
+//   const dj = new SSDJ.DJ(host);   dj.view()
+//   dj.handle({ say | play | skip | stop | clear | add: [titles], mashups | take: id | drop: id | more })
+//     add: after the song that plays, without stopping it; take, drop, more: the suggestions (djscout.js)
 //
 // `host` is what differs:
 //   songs()          async: [{ name, title, duration, bpm, confidence, level, drumsIn, drumsOut, stems }]
@@ -21,6 +23,12 @@
 //       now()        { i: which song, over: it has ended, mine: it is still what plays }
 //       skip()       jump to where the next song comes in; false if there is none yet
 //       cancel()     stop preparing the rest
+//       now() also says { into: { k, x, beat, bars }: song k is coming in, x 0..1; next: { in: seconds, over, beat, bars };
+//       left: seconds to the end, in the last song; room: seconds left to change what follows, or null }
+//     options after: that mix goes on differently, songs[0] being the one of it that plays. join: songs[0] is the
+//     ordinary song that plays now. start() then rejects with .late if there was not enough time.
+//   facts()          optional: { of(name) -> djmash.js facts or null, done, total }      ideas()   optional: djscout.js
+//   brain(), ask(text)   optional: somebody other than Gemini who answers: handle({ answer: text }) in reply
 //
 // Without mix (or for one song) the songs follow each other: out over the last 4 bars of one song's drums, in
 // 8 bars before the next one's. Both fades are worked out from the position in the song, so pausing or
@@ -33,7 +41,9 @@
   const MODELS = ['gemini-3.5-flash', 'gemini-3.8-flash', 'gemini-3.7-flash', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite'];
   const TIMEOUT_MS = 45000, BUSY_REST_MS = 60e3, SPENT_REST_MS = 3600e3;
   const MAX_STEPS = 8, MAX_LOG = 60, MAX_TURNS = 10, MAX_SONGS = 400, TICK_MS = 80;
-  const LOAD_MS = 60000;
+  const LOAD_MS = 60000, BRAIN_MS = 120000, VIEW_MS = 1000;
+  const node = typeof module !== 'undefined' && module.exports, S = node ? require('./djscout.js') : window.SSDJScout, MIX = node ? require('./djmix.js') : window.SSDJMix;
+  const KEYS = ['C', 'C#', 'D', 'Eb', 'E', 'F', 'F#', 'G', 'Ab', 'A', 'Bb', 'B'];
   const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
   const time = (s) => (s === null || s === undefined ? '?' : Math.floor(s / 60) + ':' + String(Math.floor(s % 60)).padStart(2, '0'));
 
@@ -43,6 +53,7 @@ Facts:
 - The library is listed below: title | BPM | length | energy | vocals. "?" means not analysed yet. Use only titles from it, exactly as written. A BPM under 90 is often half the real tempo (68 can be 136).
 - You cannot hear the songs. Never describe how a song sounds or guess its genre as if you knew; you may say a choice is based on the title or artist.
 - The songs of a set overlap like a DJ mix: matched in tempo and on the beat where both have a steady kick and their BPM are within 8% of each other, with drums and bass changing over on a bar line; otherwise a plain crossfade. Preparing it takes from some seconds to a minute; what is playing goes on until then. So right after play_set, say the mix is coming, not that it plays.
+- add_next puts songs or a mashup after the one that plays, which goes on. Use it when the user wants something next, or added.
 - With overlap false the songs just follow each other with a fade. Use it only if the user asks for no overlap.
 - You can make mashups: play_set with "mashups" puts stems of one song in place of the same stems of another, on its beat and in its key (tempo and key are adjusted for you). Stems: vocals, drums, bass, guitar, piano, other. The song named in "on" keeps all its other stems. Both songs need a steady beat, and their BPM must be within 12% of each other, or of half or double. If they do not fit you get an error: try other songs, at most twice, then tell the user why.
 - For a vocal mashup take the vocals from a song whose "vocals" in the library is "clear", and put them on a song with a steady beat. A song that is "not split" has no stems and cannot be part of a mashup.
@@ -60,11 +71,14 @@ How to act:
     { name: 'play_set', description: 'Play these songs, in this order, instead of whatever is playing.',
       parameters: { type: 'OBJECT', properties: { titles: { type: 'ARRAY', items: { type: 'STRING' }, description: 'Titles exactly as in the library.' }, seconds_per_song: { type: 'NUMBER', description: 'Cut every song to this many seconds, for a quick preview. Leave out for whole songs.' }, overlap: { type: 'BOOLEAN', description: 'Default true.' },
         mashups: { type: 'ARRAY', description: 'Stems of one song in place of those of another. Leave out for songs as they are.', items: { type: 'OBJECT', properties: { on: str('A song from titles: the one that plays.'), from: str('Title of the song the stems come from. It does not have to be in titles.'), stems: { type: 'ARRAY', items: { type: 'STRING', enum: STEMS } } }, required: ['on', 'from', 'stems'] } } }, required: ['titles'] } },
+    { name: 'add_next', description: 'Mix these songs in after the one that is playing now, without stopping it. The rest of the set comes after them.', parameters: null },
     { name: 'skip_song', description: 'Fade to the next song of the set that is playing.' },
     { name: 'stop_music', description: 'End the set and pause the music.' },
     { name: 'now_playing', description: 'What is playing, how far in, and what is left of the set.' },
     { name: 'inspect_song', description: 'BPM, length and when each stem of one song plays.', parameters: { type: 'OBJECT', properties: { title: str('Title as in the library.') }, required: ['title'] } },
   ];
+
+  { const p = TOOLS[0].parameters.properties; TOOLS[1].parameters = { type: 'OBJECT', properties: { titles: p.titles, mashups: p.mashups }, required: ['titles'] }; }
 
   // How much of a voice a song has, from the beat analysis: '?' where that was not done.
   const voice = (s) => { if (s.unsplit) return 'not split'; const v = s.stems && s.stems.vocals ? s.stems.vocals.level : s.stems ? 0 : null; return v === null || v === undefined ? '?' : v >= 0.3 ? 'clear' : v >= 0.12 ? 'some' : 'none'; };
@@ -95,19 +109,162 @@ How to act:
       this.rest = {};         // model -> not before this time
       this.run = 0;           // goes up on clear, so an answer still on its way is dropped
       this._gain = 1; this._timer = null;
+      this.adding = null;     // the songs being mixed in behind the one that plays (see add)
+      this.waiting = [];      // and those that come after them
+      this.played = new Set(); this.hidden = new Set(); this.tips = []; this._tipsFor = null; this._songs = [];
+      if (this.host.facts) { const t = setInterval(() => this._watch(), VIEW_MS); if (t.unref) t.unref(); }
     }
 
     view() {
       const s = this.set;
-      return { log: this.log, busy: this.busy, set: s && { titles: s.songs.map((x) => x.title), i: s.i, preparing: s.phase === 'prepare' } };
+      const v = { log: this.log, busy: this.busy, set: s && { titles: s.songs.map((x) => x.title), i: s.i, preparing: s.phase === 'prepare' } };
+      if (!this.host.facts) return v;
+      const f = this.host.facts();
+      return Object.assign(v, { now: this._nowView(), adding: [...(this.adding || []), ...this.waiting].map((x) => x.title), tips: this.tips, scan: { done: f.done, total: f.total }, brain: !!(this.host.brain && this.host.brain()) });
     }
+
+    /* ---- what plays on each stem, and what could come next ---- */
+
+    _nowView() {
+      const n = this.host.now(), s = this.set, m = s && s.phase === 'mix' ? s.mix.now() : null;
+      if (!n.playing) return null;
+      const song = m ? s.songs[s.base + m.i] : this._songs.find((x) => x.name === n.song);
+      if (!song) return null;
+      const f = this.host.facts().of(song.name), has = (x) => { const q = x && this.host.facts().of(x.name); return (i) => !q || q.stems[i] >= 0.02; };
+      const who = (x, i) => { const g = (x.guests || []).filter((q) => q.stems.includes(STEMS[i])).pop(), from = g ? g.song : x; return from.unsplit ? (STEMS[i] === 'other' ? x.plain || x.title : null) : has(from)(i) ? (g ? g.song.title : x.plain || x.title) : null; };
+      const into = m && m.into, a = into && s.songs[s.base + into.k - 1], b = into && s.songs[s.base + into.k];
+      const stems = STEMS.map((stem, i) => {
+        if (!a || !b) return { stem, from: who(song, i), to: null, x: 0 };
+        const g = MIX.gains(into, i, clamp(into.x, 0, 1)), x = g[1] / (g[0] + g[1] || 1);
+        return { stem, from: who(a, i), to: who(b, i), x: Math.round(x * 100) / 100 };
+      });
+      const r = (v) => (v === null || v === undefined ? null : Math.round(v)), nx = m && m.next, nextSong = m ? s.songs[s.base + m.i + 1] : s && s.songs[s.i + 1], g = f && (f.steady || f.in || f.out);
+      return { title: song.title, bpm: g ? Math.round(60 / g.P) : song.bpm ? Math.round(song.bpm) : null, key: f && f.key && f.key.confidence >= 0.1 ? KEYS[f.key.root] + (f.key.minor ? ' minor' : ' major') : null, mixing: !!into, stems,
+        next: nextSong ? { title: nextSong.title, in: nx ? r(nx.in) : null, over: nx ? r(nx.over) : null, beat: nx ? nx.beat : null, bars: nx ? nx.bars : null } : null, room: m ? r(m.room) : null, left: m ? r(m.left) : null };
+    }
+
+    // Once a second: the clock of the window, and new suggestions when another song plays.
+    async _watch() {
+      const n = this.host.now();
+      if (!n.playing && !this._was) return;
+      this._was = n.playing;
+      const s = this.set, on = s && s.i >= 0 && s.songs[s.i] ? s.songs[s.i].name : n.song;
+      if (on !== this._tipsFor) await this.think();
+      if (this.host.watched ? this.host.watched() : true) this.host.changed();
+    }
+
+    // soft: more is known about the songs; suggestions already on show stay as they are.
+    async think(soft) {
+      if (!this.host.facts) return;
+      if (soft && this.tips.length >= 4) { this.host.changed(); return; }
+      const all = this._songs = await this.host.songs(), s = this.set, name = s && s.i >= 0 && s.songs[s.i] ? s.songs[s.i].name : this.host.now().song;
+      this._tipsFor = name;
+      const now = all.find((x) => x.name === name) || null;
+      if (now && this.host.now().playing) this.played.add(now.name);
+      if (this.played.size > all.length / 2) this.played = new Set([...this.played].slice(-Math.floor(all.length / 4)));
+      const coming = [...(s ? s.songs : []), ...(this.adding || []), ...this.waiting].map((x) => x.name);
+      const can = this.host.mix ? all : all.map((x) => Object.assign({}, x, { unsplit: true }));       // no mashups on a phone
+      this.tips = S.suggest({ now, songs: can, facts: this.host.facts().of, played: new Set([...this.played, ...coming]), hidden: this.hidden, ideas: this.host.ideas ? this.host.ideas() : [] });
+      this.host.changed();
+    }
+
+    async _tip(id, take) {
+      const t = this.tips.find((x) => x.id === id);
+      if (!t) return;
+      if (!take) this.hidden.add(id);
+      this.tips = this.tips.filter((x) => x !== t); this.host.changed();
+      if (take) { const r = await this.add([t.on], t.from ? [{ on: t.on, from: t.from, stems: t.stems }] : null); if (r.error) this.note(r.error); }
+      await this.think();
+    }
+
+    /* ---- songs behind the one that plays ---- */
+
+    async add(titles, mashups) {
+      const all = this._songs = await this.host.songs(), { songs, missing, error } = await this._pick(all, titles, mashups);
+      if (error) return { error };
+      const n = this.host.now(), s = this.set, extra = missing.length ? { not_in_library: missing } : {}, ok = { comes_next: songs.map((x) => x.title) };
+      const cur = !s && n.playing ? all.find((x) => x.name === n.song) : null;
+      if (!s && !cur && !this.adding) { const r = this._begin(songs, 0, true); return Object.assign(r, extra); }
+      if (s && s.phase !== 'prepare' && !s.mix && !songs.some((x) => x.guests)) {                    // songs that follow each other
+        const at = s.i + 1 + (s.picked || 0); s.songs.splice(at, 0, ...songs); s.picked = (s.picked || 0) + songs.length; this.host.changed(); return Object.assign(ok, extra);
+      }
+      this.waiting.push(...songs); this.host.changed();
+      if (!this.adding) this._mixIn(cur).catch((e) => { this.adding = null; this.note('Could not add it: ' + (e.message || e)); });
+      return Object.assign({ being_mixed_in: songs.map((x) => x.title), after: s ? (s.songs[Math.max(0, s.i)] || {}).title : cur ? cur.title : null }, extra);
+    }
+
+    // Takes what is waiting, a batch at a time, and has the mix go on with it.
+    async _mixIn(cur) {
+      const pause = () => new Promise((r) => setTimeout(r, 250));
+      while (this.waiting.length) {
+        const s = this.set, batch = this.adding = this.waiting.splice(0);
+        const note = (list) => (k, why) => { const x = list[k]; if (x.guests) { list[k] = Object.assign({}, x, { title: x.plain, guests: null }); this.note(`${x.plain} plays as it is: ${why}.`); } };
+        this.host.changed();
+        if (!s) {
+          // An ordinary song plays: the mix takes over from it in the middle.
+          if (!cur || !this.host.mix || this.host.now().song !== cur.name) { this.adding = null; this._begin(batch, 0, true); continue; }
+          const list = [cur, ...batch], mix = this.host.mix(list, { seconds: 0, join: true, note: note(list) });
+          this._joining = mix;
+          try {
+            await mix.start();
+            this._joining = null; this.adding = null;
+            this.set = { songs: list, i: 0, base: 0, phase: 'mix', mix, picked: batch.length, seconds: 0 };
+          } catch (e) {
+            this._joining = null; mix.cancel(); this.adding = null;
+            if (this._called === mix) { this._called = null; continue; }
+            if (this.set) continue;
+            const n = this.host.now();
+            if (n.playing && n.song === cur.name) {
+              // Not in time, or not possible: it follows when this song ends.
+              const p = plan(cur, true, 0); this.set = { songs: [cur, ...batch.map((x) => (x.guests ? Object.assign({}, x, { title: x.plain, guests: null }) : x))], i: 0, seconds: 0, phase: 'play', at: Date.now(), plan: Object.assign(p, { in: 0, end: Math.max(p.end, n.position + 3) }), picked: batch.length };
+              this.note(`Could not mix it in (${e.message || e}), so it follows when this song ends.`);
+            } else this.note('Nothing was added: ' + (e.message || e) + '.');
+          }
+          this._startTimer(); await this.think();
+          continue;
+        }
+        // Behind the song of the set that plays, or behind the next one if this one is as good as over.
+        for (;;) {
+          if (this.set !== s) { this.adding = null; if (s.over && !this.set) this.waiting.unshift(...batch); break; }       // over: they are next. Otherwise the user wanted something else.
+          if (!s.mix && s.phase !== 'prepare') {                                          // songs that follow each other
+            const plain = batch.map((x) => { if (x.guests) this.note(`${x.plain} plays as it is: this set is not mixed.`); return x.guests ? Object.assign({}, x, { title: x.plain, guests: null }) : x; });
+            s.songs.splice(s.i + 1 + (s.picked || 0), 0, ...plain); s.picked = (s.picked || 0) + plain.length; this.adding = null; await this.think(); break;
+          }
+          const room = s.mix && s.phase === 'mix' ? s.mix.now().room : null;
+          if (!s.mix || !(room > 0)) { await pause(); continue; }
+          const i = s.i, at = s.picked || 0, list = [s.songs[i], ...s.songs.slice(i + 1, i + 1 + at), ...batch, ...s.songs.slice(i + 1 + at)];
+          const mix = this.host.mix(list, { seconds: s.seconds, after: s.mix, note: note(list) });
+          this._joining = mix;
+          try {
+            await mix.start(); this._joining = null;
+            if (this.set !== s) { mix.cancel(); continue; }
+            s.songs = [...s.songs.slice(0, i), ...list]; s.base = i; s.mix = mix; s.picked = at + batch.length; this.adding = null;
+            await this.think(); break;
+          } catch (e) {
+            this._joining = null; mix.cancel();
+            if (this.set !== s) continue;
+            if (!e.late) { this.adding = null; this.note('Could not mix it in (' + (e.message || e) + ').'); break; }
+            await pause();
+          }
+        }
+      }
+      this.adding = null; this.host.changed();
+    }
+    // Forget what was to be mixed in.
+    _callOff() { this.waiting = []; if (this._joining) { this._called = this._joining; this._joining.cancel(); this._joining = null; } }
 
     async handle(m) {
       if (!m || typeof m !== 'object') return;
-      if (m.clear) { this.run++; this.busy = false; this.log = []; this.turns = []; this.host.changed(); }
+      if (m.clear) { this.run++; this.busy = false; this.log = []; this.turns = []; if (this._answer) this._answer(''); this.host.changed(); }
+      if (typeof m.answer === 'string' && this._answer) this._answer(m.answer.slice(0, 2000));
+      if (m.note && typeof m.note === 'string') this.note(m.note.slice(0, 2000), 'dj');
+      if (m.take) await this._tip(m.take, true);
+      if (m.drop) await this._tip(m.drop, false);
+      if (m.more) { this.tips.forEach((t) => this.hidden.add(t.id)); await this.think(); if (!this.tips.length) { this.hidden.clear(); await this.think(); } }
+      if (Array.isArray(m.add)) { const r = await this.add(m.add, m.mashups); if (r.error) this.note(r.error); }
       if (m.skip) this.skip();
       if (m.stop) {
-        const s = this.set;
+        const s = this.set; this._callOff();
         if (s && s.phase === 'mix') await this._fadeOut('The mix has ended.');
         else this.end(s && s.mix ? 'The mix was called off.' : 'The mix has ended. The song that was on keeps playing.');
       }
@@ -129,12 +286,21 @@ How to act:
       this.note(text, 'you');
       const before = this.turns.slice();
       try {
-        const answer = await this._ask(text, run);
+        const answer = (this.host.brain && this.host.brain() ? await this._askBrain(text) : null) || (run === this.run ? await this._ask(text, run) : '');
         if (run === this.run) this.note(answer, 'dj');
       } catch (e) {
         if (run === this.run) { this.turns = before; this.note(e.message || String(e)); }
       }
       if (run === this.run) { this.busy = false; this.host.changed(); }
+    }
+
+    // Whoever listens in place of Gemini. null: no answer in time, or gone.
+    _askBrain(text) {
+      return new Promise((resolve) => {
+        const t0 = Date.now(), done = (a) => { clearInterval(t); this._answer = null; resolve(a); };
+        const t = setInterval(() => { if (!this.host.brain() || Date.now() - t0 > BRAIN_MS) { this.note('Claude is not answering, so Gemini does.'); done(null); } }, 500);
+        this._answer = done; this.host.ask(text);
+      });
     }
 
     async _ask(text, run) {
@@ -212,8 +378,9 @@ How to act:
     async _tool(name, a) {
       try {
         if (name === 'play_set') return await this.play(a.titles, a.seconds_per_song, a.overlap, a.mashups);
+        if (name === 'add_next') return await this.add(a.titles, a.mashups);
         if (name === 'skip_song') return this.skip();
-        if (name === 'stop_music') { this.end(); this.host.pause(); return { ok: 'paused' }; }
+        if (name === 'stop_music') { this._callOff(); this.end(); this.host.pause(); return { ok: 'paused' }; }
         if (name === 'now_playing') {
           const n = this.host.now(), s = this.set, all = await this.host.songs(), cur = all.find((x) => x.name === n.song);
           return { playing: !!n.playing, preparing_a_mix: !!(s && s.phase === 'prepare'), title: s && s.phase === 'mix' ? s.songs[s.i].title : cur ? cur.title : null, position: time(n.position), length: cur ? time(cur.duration) : null, next: s ? s.songs.slice(s.i + 1).map((x) => x.title) : [] };
@@ -239,19 +406,29 @@ How to act:
     /* ---- the set ---- */
 
     async play(titles, seconds, overlap, mashups) {
-      const all = await this.host.songs(), songs = [], missing = [];
+      const { songs, missing, error } = await this._pick(await this.host.songs(), titles, mashups);
+      if (error) return { error };
+      this._callOff();
+      return Object.assign(this._begin(songs, Math.max(0, Number(seconds) || 0), overlap), missing.length ? { not_in_library: missing } : {});
+    }
+
+    async _pick(all, titles, mashups) {
+      const songs = [], missing = [];
       for (const t of (Array.isArray(titles) ? titles : []).slice(0, 50)) { const s = this._find(all, t); if (s) songs.push(s); else missing.push(String(t)); }
       if (!songs.length) return { error: missing.length ? 'Not in the library: ' + missing.join(', ') : 'No songs given.' };
-      seconds = Math.max(0, Number(seconds) || 0);
       const wrong = await this._addGuests(all, songs, mashups);
-      if (wrong) return { error: wrong };
+      return wrong ? { error: wrong } : { songs, missing };
+    }
+
+    _begin(songs, seconds, overlap) {
       if (this.set) { if (this.set.mix) this.set.mix.cancel(); this._setGain(1); }
       const mix = this.host.mix && (songs.some((s) => s.guests) || (overlap !== false && songs.length > 1));
       if (mix) this._mix(songs, seconds);
       else { this.set = { songs, i: -1, seconds }; this._next(); }
-      if (!this._timer) this._timer = setInterval(() => this._tick(), TICK_MS);
-      return Object.assign({ [mix ? 'being_prepared' : 'playing']: songs.map((s) => s.title) }, missing.length ? { not_in_library: missing } : {});
+      this._startTimer();
+      return { [mix ? 'being_prepared' : 'playing']: songs.map((s) => s.title) };
     }
+    _startTimer() { if (!this._timer && this.set) this._timer = setInterval(() => this._tick(), TICK_MS); }
 
     // Puts the guests of the mashups on the songs of a set. Returns what is wrong with them, if anything.
     async _addGuests(all, songs, mashups) {
@@ -278,7 +455,7 @@ How to act:
 
     // The songs overlapped: the host renders them and says when they play.
     async _mix(songs, seconds) {
-      const s = this.set = { songs, i: -1, phase: 'prepare', mix: null };
+      const s = this.set = { songs, i: -1, base: 0, seconds, phase: 'prepare', mix: null };
       s.mix = this.host.mix(songs, { seconds, note: (k, why) => { if (this.set === s) { songs[k] = Object.assign({}, songs[k], { title: songs[k].plain, guests: null }); this.note(`${songs[k].title} plays as it is: ${why}.`); } } });
       this.host.changed();
       try {
@@ -322,7 +499,7 @@ How to act:
       if (s.mix) {
         if (s.phase === 'prepare') return { error: 'The mix is still being prepared.' };
         if (s.phase !== 'mix') return { ok: 'on its way' };
-        if (s.i + 1 >= s.songs.length) { this._fadeOut('The set is over.'); return { ok: 'that was the last song' }; }
+        if (s.i + 1 >= s.songs.length) { s.over = !!this.adding; this._fadeOut('The set is over.'); return { ok: 'that was the last song' }; }
         this._skipMix(s);
         return { ok: 'next: ' + s.songs[s.i + 1].title };
       }
@@ -347,7 +524,7 @@ How to act:
 
     _next() {
       const s = this.set;
-      s.i++;
+      s.i++; if (s.i) s.picked = Math.max(0, (s.picked || 0) - 1);
       if (s.i >= s.songs.length) {
         this.host.pause();
         setTimeout(() => { if (!this.set) this._setGain(1); }, 400);       // once it is quiet
@@ -370,9 +547,12 @@ How to act:
         if (s.mix) {
           if (s.phase !== 'mix') return;
           const m = s.mix.now();
-          if (m.over) { this.host.pause(); this.end('The set is over.'); }
+          if (m.over) {
+            s.over = !!this.adding;                                                         // _mixIn goes on with what was added
+            this.host.pause(); this.end(s.over ? '' : 'The set is over.');
+          }
           else if (!m.mine) this.end('Another song was picked, so the mix stopped here.');
-          else if (m.i !== s.i) { s.i = m.i; this.host.changed(); }
+          else if (s.base + m.i !== s.i) { s.picked = Math.max(0, (s.picked || 0) - 1); s.i = s.base + m.i; this.host.changed(); }
           return;
         }
         const n = this.host.now(), song = s.songs[s.i], here = n.song === song.name, waited = Date.now() - s.at;

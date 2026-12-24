@@ -1306,6 +1306,7 @@
         src.buffer = buf;
         src.connect(this.nodes[s].input);
         src.start(when, Math.min(offset, buf.duration));
+        if (song.cut) src.stop(when + Math.max(0, song.cut - offset));
         sources[s] = src;
       }
       return sources;
@@ -1340,8 +1341,15 @@
     /* A song that follows the one in the player without a gap (the DJ's mix, js/djweb.js). Songs here are as
        loadSong leaves them in this.song, all stems equally long. onSwap: called once it is the one that plays. */
     async playBuffers(song) { await this.ensure(); this.unload(); this.song = song; this.play(); }
-    queueSong(song, onSwap) {
+    // at: it takes over there, seconds into the song that plays, instead of at its end.
+    queueSong(song, onSwap, at) {
       this._disarmNext();
+      const cur = this.song, cut = song && at ? Math.round(at * this.ctx.sampleRate) / this.ctx.sampleRate : 0;
+      if (cur && (cur.cut || 0) !== cut) {
+        if (!cur.cut) cur.whole = cur.duration;
+        cur.cut = cut; cur.duration = cut || cur.whole;
+        if (this.playing) for (const s in this.sources) { try { this.sources[s].stop(this.startedAt + cur.duration - this.offset); } catch (e) {} }
+      }
       this.next = song ? { song, onSwap, sources: null, when: 0 } : null;
       this._armNext();
     }

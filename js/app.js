@@ -3847,10 +3847,11 @@ function djLearn() {
 // The songs of a set overlapped (js/djweb.js). While they play, the player holds no song of the list. A phone
 // has no memory for it: there the songs follow each other.
 const inList = (s) => songs.find((x) => x.name === s.name);
-const djMix = isPhone ? undefined : (set, { seconds, note }) => SSDJWeb.mix({
-  engine, seconds, note, rate: (engine.ctx && engine.ctx.sampleRate) || 44100,
+const djDecode = async (song) => { await engine.ensure(); return SSSongs.decodeSong(song, engine, () => {}); };
+const djMix = isPhone ? undefined : (set, { seconds, note, after, join }) => SSDJWeb.mix({
+  engine, seconds, note, after, join, rate: (engine.ctx && engine.ctx.sampleRate) || 44100,
   songs: set.map((s) => Object.assign({}, inList(s), { guests: (s.guests || []).map((g) => ({ song: inList(g.song), stems: g.stems })) })),
-  decode: async (song) => { await engine.ensure(); return SSSongs.decodeSong(song, engine, () => {}); },
+  decode: djDecode,
   loaded: (name) => {
     loadSeq++; loading = null; songIndex = -1;
     loadedSong = { name, slots: [] };
@@ -3858,6 +3859,19 @@ const djMix = isPhone ? undefined : (set, { seconds, note }) => SSDJWeb.mix({
     renderSongs(); refreshTransportButtons(); refreshCards(); requestRadar();
   },
 });
+// What its suggestions are made from (djmash.js facts), found one song at a time while the DJ is in use, and kept.
+let djFacts = pref('djFacts', {}), djLooking = false;
+const djFactsOf = (name) => { const s = songs.find((x) => x.name === name); return (s && djFacts[djId(s)]) || null; };
+async function djLook() {
+  if (isPhone || djLooking || !(djWin.isOpen || dj.set) || dj.adding || (dj.set && dj.set.phase === 'prepare') || loading || sep.on) return;
+  const s = songs.find((x) => !(djId(x) in djFacts));
+  if (!s) return;
+  djLooking = true;
+  let f = null; try { f = await SSDJWeb.facts(s, djDecode); } catch (e) { /* cannot be read: not suggested */ }
+  djFacts[djId(s)] = f;
+  const ids = Object.keys(djFacts); if (ids.length > 500) delete djFacts[ids[0]];
+  setPref('djFacts', djFacts); djLooking = false; dj.think(true);
+}
 const dj = new SSDJ.DJ({
   mix: djMix,
   songs: async () => { djLearn(); return songs.map((s) => Object.assign({ name: s.name, title: s.name, duration: s.duration || null, unsplit: canSplit(s) }, djKnown[djId(s)])); },
@@ -3867,11 +3881,12 @@ const dj = new SSDJ.DJ({
   pause: () => engine.pause(),
   gain: (g) => engine.setDjGain(g),
   key: async () => pref('geminiKey', ''),
+  facts: () => ({ of: djFactsOf, done: songs.filter((s) => djId(s) in djFacts).length, total: songs.length }),
   changed: () => djWin.state(dj.view()),
 });
-const djWin = SSDjUI.create({ send: (m) => dj.handle(m), needKey: () => !pref('geminiKey', ''), setKey: (k) => setPref('geminiKey', k), changed: () => { if (window.railSync) railSync(); } });
+const djWin = SSDjUI.create({ send: (m) => dj.handle(m), level: (s) => engine.levelOf(s), colours: STEM_COLOR, needKey: () => !pref('geminiKey', ''), setKey: (k) => setPref('geminiKey', k), changed: () => { if (window.railSync) railSync(); } });
 document.body.appendChild(djWin.el);
-setInterval(() => { if (djWin.isOpen || dj.set) djLearn(); }, 5000);
+setInterval(() => { if (djWin.isOpen || dj.set) djLearn(); djLook(); }, 5000);
 
 /* ---------------- keyboard ---------------- */
 
