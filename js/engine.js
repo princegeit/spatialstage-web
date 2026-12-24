@@ -61,7 +61,7 @@
       for (const s of stems) { this.volume[s] = 1; this.muted[s] = false; }
       this.fade = null;                    // { at, ms, from: { stem: gain } } while a setup fades in (setLevels)
       this.room = 0; this.hall = null;     // 0..1 and its nodes, built when it is first used (setRoom)
-      this.masterVolume = 0.4;
+      this.masterVolume = 0.4; this.djGain = 1;
       this.leak = 0;                       // 0..1: how much of every stem also reaches every speaker equally
       this.ambience = 0; this.amb = null;  // 0..1: the mix's side to the rear pair, and its nodes (setAmbience)
       this.song = null;                    // { name, buffers: {stem: AudioBuffer}, duration, envelopes: {stem: Float32Array} }
@@ -718,7 +718,7 @@
     }
     setSubLevel(v) {
       this.subLevel = Math.max(0, Math.min(1, Number(v) || 0));
-      if (this.ctx) this.smaster.gain.setTargetAtTime(this.masterVolume * this.subLevel, this.ctx.currentTime, 0.02);
+      if (this.ctx) this.smaster.gain.setTargetAtTime(this.masterVolume * this.djGain * this.subLevel, this.ctx.currentTime, 0.02);
     }
 
     // Absolute azimuth in degrees, 0 = front, +90 = right, +-180 = behind.
@@ -865,9 +865,12 @@
         if (immediate) p.value = g; else p.setTargetAtTime(g, this.ctx.currentTime, 0.02);
       }
     }
+    // The DJ's fades (js/dj.js), on top of the master volume.
+    setDjGain(g) { this.djGain = g; this.setMasterVolume(this.masterVolume); }
     setMasterVolume(v) {
       this.masterVolume = v;
       if (!this.ctx) return;
+      v *= this.djGain;
       this.master.gain.setTargetAtTime(v, this.ctx.currentTime, 0.02);
       this.qmaster.gain.setTargetAtTime(v, this.ctx.currentTime, 0.02);
       this.cmaster.gain.setTargetAtTime(v, this.ctx.currentTime, 0.02);

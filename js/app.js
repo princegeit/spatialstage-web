@@ -3831,6 +3831,33 @@ const perform = SSPerformUI.create({
 $('app').appendChild(perform.el);
 radar.before(perform.note);
 
+/* ---------------- DJ (js/dj.js and js/djui.js; on the rig the bridge runs dj.js) ---------------- */
+
+// The beats of a song are only known once it has been loaded here, so what was found is kept by title and length.
+let djKnown = pref('djBeats', {});
+const djId = (s) => s.name + '|' + Math.round(s.duration || 0);
+function djLearn() {
+  const b = engine.song && loadedSong && engine.beatsOf();
+  if (!b || b.status !== 'ready' || djKnown[djId(loadedSong)]) return;
+  const d = b.data.stems.drums, beats = (d && d.beats) || [], song = b.data.song || {}, r = (x) => (typeof x === 'number' ? Math.round(x * 100) / 100 : null);
+  djKnown[djId(loadedSong)] = { bpm: r(song.bpm), confidence: r(song.confidence), level: r(song.level), drumsIn: beats.length ? r(beats[0]) : null, drumsOut: beats.length ? r(beats[beats.length - 1]) : null };
+  const names = Object.keys(djKnown); if (names.length > 500) delete djKnown[names[0]];
+  setPref('djBeats', djKnown);
+}
+const dj = new SSDJ.DJ({
+  songs: async () => { djLearn(); return songs.map((s) => Object.assign({ name: s.name, title: s.name, duration: s.duration || null }, djKnown[djId(s)])); },
+  now: () => ({ song: loadedSong ? loadedSong.name : null, playing: engine.playing, position: engine.song ? engine.position() : 0 }),
+  play: (name) => { const i = songs.findIndex((s) => s.name === name); if (i >= 0) loadSongIndex(i, true); },
+  seek: (s) => engine.seek(s),
+  pause: () => engine.pause(),
+  gain: (g) => engine.setDjGain(g),
+  key: async () => pref('geminiKey', ''),
+  changed: () => djWin.state(dj.view()),
+});
+const djWin = SSDjUI.create({ send: (m) => dj.handle(m), needKey: () => !pref('geminiKey', ''), setKey: (k) => setPref('geminiKey', k), changed: () => { if (window.railSync) railSync(); } });
+document.body.appendChild(djWin.el);
+setInterval(() => { if (djWin.isOpen || dj.set) djLearn(); }, 5000);
+
 /* ---------------- keyboard ---------------- */
 
 // Space plays/pauses from anywhere that does not already use the key
@@ -3857,6 +3884,7 @@ if (SSHelper.seen && !isPhone) checkHelper().then(() => { scheduleHelperPoll(); 
 // shows one at a time). Identical in the web app and the rig page - PARITY.md.
 (function () {
   const ICON = {
+    dj: '<path d="M4 5h16v11H10l-4 4v-4H4z"/><path d="M10 13V8.5l5-1v4.5"/><circle cx="8.9" cy="13" r="1.1"/><circle cx="13.9" cy="12" r="1.1"/>',
     perform: '<rect x="4" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.5"/><circle cx="16.8" cy="16.8" r="3.4"/>',
     stemCol: '<path d="M6 4v16M12 4v16M18 4v16"/><circle cx="6" cy="9" r="2"/><circle cx="12" cy="15" r="2"/><circle cx="18" cy="8" r="2"/>',
     centerCol: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3"/>',
@@ -3867,7 +3895,7 @@ if (SSHelper.seen && !isPhone) checkHelper().then(() => { scheduleHelperPoll(); 
     effects: '<circle cx="12" cy="13" r="7"/><path d="M12 13l3.5-4M6 20l-1.5 1.5M18 20l1.5 1.5M12 3v2"/>',
     instruments: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M9 12v7M15 12v7M7.5 5v7h3V5M13.5 5v7h3V5"/>',
   };
-  const LABEL = { perform: 'Perform', stemCol: 'Stems', centerCol: 'Control', songCol: 'Songs', sepCol: 'Split', live: 'Live separate', spatial: 'Motion control', effects: 'Effects', instruments: 'Synth' };
+  const LABEL = { perform: 'Perform', dj: 'DJ', stemCol: 'Stems', centerCol: 'Control', songCol: 'Songs', sepCol: 'Split', live: 'Live separate', spatial: 'Motion control', effects: 'Effects', instruments: 'Synth' };
   const ids = ['stemCol', 'centerCol', 'songCol', 'sepCol'].filter((id) => document.getElementById(id));
   const KEY = 'spatialstage.panels';
   const narrow = window.matchMedia('(max-width: 899px)');
@@ -3880,13 +3908,13 @@ if (SSHelper.seen && !isPhone) checkHelper().then(() => { scheduleHelperPoll(); 
   rail.id = 'rail'; rail.setAttribute('aria-label', 'Windows');
   const btns = {};
   // A phone has no helper to separate with (the rig page has this everywhere: there the PC does it).
-  for (const id of ['perform', ...ids, ...(isPhone ? [] : ['live']), 'spatial', 'effects', 'instruments']) {
+  for (const id of ['perform', 'dj', ...ids, ...(isPhone ? [] : ['live']), 'spatial', 'effects', 'instruments']) {
     const b = document.createElement('button');
     b.className = 'rail-btn'; b.type = 'button';
-    if (id === 'live') b.id = 'sepBtn'; else if (id === 'perform') b.id = 'performBtn';
-    b.title = id === 'perform' ? 'Perform: the whole stage on one screen - scenes and effect pads in time with the beat' : id === 'live' ? 'Live separate: split a browser tab, a sound input or a link into Vocals, Drums, Bass and Other while it plays' : id === 'spatial' ? 'Motion control / LED settings for a stem' : id === 'effects' ? 'Effects: a reverb, echo, filter... per stem, its knob turned by motion' : id === 'instruments' ? 'Instruments: play a synthesiser along with the song, its sound turned by the motion of its stem' : 'Show or hide the ' + LABEL[id] + ' window';
+    if (id === 'live') b.id = 'sepBtn'; else if (id === 'perform') b.id = 'performBtn'; else if (id === 'dj') b.id = 'djBtn';
+    b.title = id === 'dj' ? 'DJ: ask in your own words, and it plays a set from your songs' : id === 'perform' ? 'Perform: the whole stage on one screen - scenes and effect pads in time with the beat' : id === 'live' ? 'Live separate: split a browser tab, a sound input or a link into Vocals, Drums, Bass and Other while it plays' : id === 'spatial' ? 'Motion control / LED settings for a stem' : id === 'effects' ? 'Effects: a reverb, echo, filter... per stem, its knob turned by motion' : id === 'instruments' ? 'Instruments: play a synthesiser along with the song, its sound turned by the motion of its stem' : 'Show or hide the ' + LABEL[id] + ' window';
     b.innerHTML = '<svg viewBox="0 0 24 24">' + ICON[id] + '</svg><span>' + LABEL[id] + '</span>';
-    b.addEventListener('click', () => id === 'perform' ? togglePerform() : id === 'live' ? toggleSepPanel() : id === 'spatial' ? toggleSide() : id === 'effects' ? toggleFx() : id === 'instruments' ? openSynthPanel() : toggle(id));
+    b.addEventListener('click', () => id === 'dj' ? djWin.toggle() : id === 'perform' ? togglePerform() : id === 'live' ? toggleSepPanel() : id === 'spatial' ? toggleSide() : id === 'effects' ? toggleFx() : id === 'instruments' ? openSynthPanel() : toggle(id));
     rail.appendChild(b); btns[id] = b;
   }
   function toggleFx() {
@@ -3935,6 +3963,8 @@ if (SSHelper.seen && !isPhone) checkHelper().then(() => { scheduleHelperPoll(); 
     btns.effects.classList.toggle('on', activeFxStem !== null);
     btns.instruments.classList.toggle('on', synthOpen());
     if (btns.live) btns.live.classList.toggle('on', sepOpen);
+    btns.dj.classList.toggle('on', djWin.isOpen);
+    btns.dj.classList.toggle('live', djWin.playing && !djWin.isOpen);
     btns.perform.classList.toggle('live', perform.busy);
     btns.perform.setAttribute('aria-label', 'Perform' + (perform.busy ? ': on' : ''));
   };

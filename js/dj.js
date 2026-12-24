@@ -1,0 +1,290 @@
+// The DJ you chat with: Gemini picks songs from the library, this file plays them as a set. One file for
+// both rigs: the bridge requires it (songs play in Pd), the web app loads it (songs play in the page).
+// The chat window is djui.js.
+//
+//   const dj = new SSDJ.DJ(host);   dj.handle({ say | play | skip | stop | clear });   dj.view()
+//
+// `host` is what differs:
+//   songs()          async: [{ name, title, duration, bpm, confidence, level, drumsIn, drumsOut, stems }]
+//                    (name is what play() takes; everything after title may be null)
+//   now()            { song (a name, or null), playing, position }
+//   play(name)       load a song and start it from the top        seek(seconds)      pause()
+//   gain(g)          0..1 on top of the master volume, so a fade never touches the user's own level
+//   key()            async: the Gemini API key, or ''
+//   changed()        view() is different: show it
+//   url              optional: another address for the API (tests)
+//
+// There is one player, so the songs of a set follow each other: out over the last 4 bars of one song's
+// drums, in 8 bars before the next one's. Both fades are worked out from the position in the song, so
+// pausing or seeking in the middle of one does no harm.
+(function () {
+  'use strict';
+  const API = 'https://generativelanguage.googleapis.com/v1beta/models/';
+  // Tried in order. The free tier allows about 20 requests a day per model, so one that is used up or busy
+  // is left alone for a while and the next one answers.
+  const MODELS = ['gemini-3.5-flash', 'gemini-3.8-flash', 'gemini-3.7-flash', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite'];
+  const TIMEOUT_MS = 45000, BUSY_REST_MS = 60e3, SPENT_REST_MS = 3600e3;
+  const MAX_STEPS = 8, MAX_LOG = 60, MAX_TURNS = 10, MAX_SONGS = 400, TICK_MS = 80;
+  const LOAD_MS = 60000;
+  const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+  const time = (s) => (s === null || s === undefined ? '?' : Math.floor(s / 60) + ':' + String(Math.floor(s % 60)).padStart(2, '0'));
+
+  const PROMPT = `You are the DJ inside SpatialStage, chatting with its user. You choose songs from the user's own library and play them with your tools.
+
+Facts:
+- The library is listed below: title | BPM | length | energy. "?" means not analysed yet. Use only titles from it, exactly as written. A BPM under 90 is often half the real tempo (68 can be 136).
+- You cannot hear the songs. Never describe how a song sounds or guess its genre as if you knew; you may say a choice is based on the title or artist.
+- There is one player: the songs of a set follow each other with a fade out and a fade in. They do not overlap and are not beat-matched. Do not claim otherwise. If asked to overlap songs or to mix stems of different songs, say it cannot do that yet.
+
+How to act:
+- Asked to play something: call play_set right away with a sensible choice, 5 songs for a mix unless told otherwise, one song if one was asked for. Neighbouring songs should be close in BPM. Do not ask for permission first.
+- "Next", "stop", "what is playing": use the tools.
+- Only say something is playing if a tool result says so.
+- Answer in the user's language, in one to three short sentences of plain text, no markdown. The window already shows the running order, so do not repeat it.`;
+
+  const str = (description) => ({ type: 'STRING', description });
+  const TOOLS = [
+    { name: 'play_set', description: 'Play these songs now, in this order, instead of whatever is playing.',
+      parameters: { type: 'OBJECT', properties: { titles: { type: 'ARRAY', items: { type: 'STRING' }, description: 'Titles exactly as in the library.' }, seconds_per_song: { type: 'NUMBER', description: 'Cut every song to this many seconds, for a quick preview. Leave out for whole songs.' } }, required: ['titles'] } },
+    { name: 'skip_song', description: 'Fade to the next song of the set that is playing.' },
+    { name: 'stop_music', description: 'End the set and pause the music.' },
+    { name: 'now_playing', description: 'What is playing, how far in, and what is left of the set.' },
+    { name: 'inspect_song', description: 'BPM, length and when each stem of one song plays.', parameters: { type: 'OBJECT', properties: { title: str('Title as in the library.') }, required: ['title'] } },
+  ];
+
+  // Where a song of a set starts and ends, and how long its fades are.
+  function plan(song, first, seconds) {
+    const duration = song.duration || 0;
+    let bpm = song.bpm || 120; while (bpm < 90) bpm *= 2;
+    const bar = 240 / bpm;
+    let start = first || !song.drumsIn ? 0 : song.drumsIn - 8 * bar;
+    if (start < 10) start = 0;
+    let end = Math.min(song.drumsOut || duration, duration - 1);
+    if (end < start + 20) end = duration - 1;           // drums only at the very start, or none at all
+    if (seconds > 0) end = Math.min(end, start + Math.max(6, seconds));
+    end = Math.max(start + 2, end);
+    const out = Math.min(4 * bar, (end - start) / 3);
+    return { start, end, out, in: first ? Math.min(1, out) : out };
+  }
+  const gainAt = (p, pos) => clamp(Math.min(p.in > 0 ? (pos - p.start) / p.in : 1, (p.end - pos) / p.out), 0, 1);
+
+  class DJ {
+    constructor(host) {
+      this.host = host;
+      this.log = [];          // what the window shows: { who: 'you' | 'dj' | 'note', text }
+      this.turns = [];        // what Gemini gets back: its own content objects, untouched
+      this.busy = false;
+      this.set = null;        // { songs, i, seconds, phase: load | seek | play, at, plan }
+      this.rest = {};         // model -> not before this time
+      this.run = 0;           // goes up on clear, so an answer still on its way is dropped
+      this._gain = 1; this._timer = null;
+    }
+
+    view() {
+      const s = this.set;
+      return { log: this.log, busy: this.busy, set: s && { titles: s.songs.map((x) => x.title), i: s.i } };
+    }
+
+    async handle(m) {
+      if (!m || typeof m !== 'object') return;
+      if (m.clear) { this.run++; this.busy = false; this.log = []; this.turns = []; this.host.changed(); }
+      if (m.skip) this.skip();
+      if (m.stop) this.end('The mix has ended. The song that was on keeps playing.');
+      if (Array.isArray(m.play)) { const r = await this.play(m.play, m.seconds); if (r.error) this.note(r.error); }
+      if (typeof m.say === 'string' && m.say.trim()) await this.say(m.say.trim().slice(0, 1000));
+    }
+
+    note(text, who = 'note') {
+      this.log.push({ who, text }); if (this.log.length > MAX_LOG) this.log.shift();
+      this.host.changed();
+    }
+
+    /* ---- the chat ---- */
+
+    async say(text) {
+      if (this.busy) return;
+      const run = this.run;
+      this.busy = true;
+      this.note(text, 'you');
+      const before = this.turns.slice();
+      try {
+        const answer = await this._ask(text, run);
+        if (run === this.run) this.note(answer, 'dj');
+      } catch (e) {
+        if (run === this.run) { this.turns = before; this.note(e.message || String(e)); }
+      }
+      if (run === this.run) { this.busy = false; this.host.changed(); }
+    }
+
+    async _ask(text, run) {
+      const key = await this.host.key();
+      if (!key) throw new Error('The DJ needs a Gemini API key.');
+      const songs = await this.host.songs();
+      if (!songs.length) throw new Error('There are no songs to play yet. Add some first.');
+      const list = songs.slice(0, MAX_SONGS).map((s) => `${s.title} | ${s.bpm ? Math.round(s.bpm * 10) / 10 : '?'} | ${time(s.duration)} | ${s.level ? s.level.toFixed(1) : '?'}`).join('\n');
+      const system = `${PROMPT}\n\nLibrary (${songs.length} songs${songs.length > MAX_SONGS ? `, the first ${MAX_SONGS} shown` : ''}):\n${list}`;
+      this.turns.push({ role: 'user', parts: [{ text }] });
+      // Keep the last few questions with everything that belongs to them: a call without its result is refused.
+      const asked = this.turns.map((t, i) => (t.role === 'user' && t.parts[0].text ? i : -1)).filter((i) => i >= 0);
+      if (asked.length > MAX_TURNS) this.turns.splice(0, asked[asked.length - MAX_TURNS]);
+      let did = '';
+      for (let step = 0; step < MAX_STEPS; step++) {
+        let content;
+        try { content = await this._generate(key, system); }
+        catch (e) {
+          if (!did || run !== this.run) throw e;
+          // The music already does what was asked; only the sentence about it is missing.
+          content = { role: 'model', parts: [{ text: did }] };
+        }
+        if (run !== this.run) return '';
+        this.turns.push(content);
+        const calls = (content.parts || []).filter((p) => p.functionCall).map((p) => p.functionCall);
+        if (!calls.length) return (content.parts || []).filter((p) => p.text && !p.thought).map((p) => p.text).join('').trim() || did || 'I have no answer to that. Try asking in other words.';
+        const parts = [];
+        for (const c of calls) {
+          const r = await this._tool(c.name, c.args || {});
+          if (!r.error && c.name !== 'inspect_song' && c.name !== 'now_playing') did = 'Done.';
+          parts.push({ functionResponse: Object.assign({ name: c.name, response: r }, c.id ? { id: c.id } : {}) });
+        }
+        this.turns.push({ role: 'user', parts });
+      }
+      return did || 'That took too many steps. Try something simpler.';
+    }
+
+    async _generate(key, system) {
+      const body = JSON.stringify({ systemInstruction: { parts: [{ text: system }] }, contents: this.turns, tools: [{ functionDeclarations: TOOLS }] });
+      let why = '';
+      const now = Date.now();
+      const ready = MODELS.filter((m) => !(this.rest[m] > now));
+      for (const model of ready.length ? ready : MODELS) {
+        const stop = new AbortController(), timer = setTimeout(() => stop.abort(), TIMEOUT_MS);
+        let res, data;
+        try {
+          res = await fetch((this.host.url || API) + model + ':generateContent', { method: 'POST', signal: stop.signal, headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key }, body });
+          data = await res.json();
+        } catch (e) {
+          if (!stop.signal.aborted && !res) throw new Error('Cannot reach Gemini. Is this device online?');
+          why = 'busy'; this.rest[model] = Date.now() + BUSY_REST_MS; continue;
+        } finally { clearTimeout(timer); }
+        if (res.ok) {
+          const c = data.candidates && data.candidates[0] && data.candidates[0].content;
+          if (c && c.parts) { delete this.rest[model]; return Object.assign({ role: 'model' }, c); }
+          why = 'busy'; continue;                       // an empty answer: the next model may do better
+        }
+        const text = JSON.stringify(data.error || data);
+        if (/API[ _]key/i.test(text) && (res.status === 400 || res.status === 401 || res.status === 403)) throw new Error('Gemini does not accept this API key.');
+        if (res.status === 429 && /PerDay/i.test(text)) { why = why || 'spent'; this.rest[model] = Date.now() + SPENT_REST_MS; continue; }
+        if (res.status === 429 || res.status >= 500) { why = 'busy'; this.rest[model] = Date.now() + BUSY_REST_MS; continue; }
+        if (res.status === 403 || res.status === 404) { this.rest[model] = Date.now() + SPENT_REST_MS; continue; }
+        throw new Error('Gemini refused the request: ' + String((data.error && data.error.message) || res.status).slice(0, 200));
+      }
+      throw new Error(why === 'spent' ? "Today's free Gemini requests are used up. The music goes on; the chat works again tomorrow." : 'Gemini is too busy right now. Try again in a minute.');
+    }
+
+    async _tool(name, a) {
+      try {
+        if (name === 'play_set') return await this.play(a.titles, a.seconds_per_song);
+        if (name === 'skip_song') return this.skip();
+        if (name === 'stop_music') { this.host.pause(); this.end(); return { ok: 'paused' }; }
+        if (name === 'now_playing') {
+          const n = this.host.now(), s = this.set, all = await this.host.songs(), cur = all.find((x) => x.name === n.song);
+          return { playing: !!n.playing, title: cur ? cur.title : null, position: time(n.position), length: cur ? time(cur.duration) : null, next: s ? s.songs.slice(s.i + 1).map((x) => x.title) : [] };
+        }
+        if (name === 'inspect_song') {
+          const s = this._find(await this.host.songs(), a.title);
+          if (!s) return { error: 'Not in the library: ' + a.title };
+          return { title: s.title, bpm: s.bpm, length: time(s.duration), energy: s.level, drums: s.drumsOut ? time(s.drumsIn) + ' to ' + time(s.drumsOut) : null, stems: s.stems || null };
+        }
+        return { error: 'No such tool.' };
+      } catch (e) { return { error: e.message || String(e) }; }
+    }
+
+    _find(songs, title) {
+      const q = String(title || '').trim().toLowerCase();
+      if (!q) return null;
+      const exact = songs.find((s) => s.title.toLowerCase() === q || s.name.toLowerCase() === q);
+      if (exact) return exact;
+      const part = songs.filter((s) => s.title.toLowerCase().includes(q));
+      return part.length === 1 ? part[0] : null;
+    }
+
+    /* ---- the set ---- */
+
+    async play(titles, seconds) {
+      const all = await this.host.songs(), songs = [], missing = [];
+      for (const t of (Array.isArray(titles) ? titles : []).slice(0, 50)) { const s = this._find(all, t); if (s) songs.push(s); else missing.push(String(t)); }
+      if (!songs.length) return { error: missing.length ? 'Not in the library: ' + missing.join(', ') : 'No songs given.' };
+      this.set = { songs, i: -1, seconds: Math.max(0, Number(seconds) || 0) };
+      this._next();
+      if (!this._timer) this._timer = setInterval(() => this._tick(), TICK_MS);
+      return Object.assign({ playing: songs.map((s) => s.title) }, missing.length ? { not_in_library: missing } : {});
+    }
+
+    skip() {
+      const s = this.set;
+      if (!s) return { error: 'No set is playing.' };
+      const pos = this.host.now().position;
+      if (s.phase === 'play') {
+        // Out over two seconds from here, from whatever level it is at now.
+        const g = gainAt(s.plan, pos);
+        s.plan = { start: s.plan.start, in: 0, end: pos + 2 * g, out: 2 };
+      } else this._next();
+      return { ok: s.songs[s.i + 1] ? 'next: ' + s.songs[s.i + 1].title : 'that was the last song' };
+    }
+
+    // The set is over; whatever plays goes on at the user's own level.
+    end(text) {
+      if (!this.set) return;
+      this.set = null;
+      clearInterval(this._timer); this._timer = null;
+      this._setGain(1);
+      if (text) this.note(text); else this.host.changed();
+    }
+
+    _next() {
+      const s = this.set;
+      s.i++;
+      if (s.i >= s.songs.length) {
+        this.host.pause();
+        setTimeout(() => { if (!this.set) this._setGain(1); }, 400);       // once it is quiet
+        this.set = null; clearInterval(this._timer); this._timer = null;
+        this.note('The set is over.');
+        return;
+      }
+      this._setGain(0);
+      const song = s.songs[s.i];
+      s.phase = 'load'; s.at = Date.now();
+      s.plan = plan(song, s.i === 0, s.seconds);
+      this.host.play(song.name);
+      this.host.changed();
+    }
+
+    _tick() {
+      const s = this.set;
+      if (!s) return;
+      try {
+        const n = this.host.now(), song = s.songs[s.i], here = n.song === song.name, waited = Date.now() - s.at;
+        if (s.phase === 'load') {
+          if (here && n.playing && n.position < 5 && waited > 500) {
+            if (s.plan.start > 0) { this.host.seek(s.plan.start); s.phase = 'seek'; s.at = Date.now(); }
+            else s.phase = 'play';
+          } else if (waited > LOAD_MS) { this.note(song.title + ' did not start, so it was left out.'); if (this.set === s) this._next(); }
+          return;
+        }
+        if (!here) { this.end('Another song was picked, so the mix stopped here.'); return; }
+        if (s.phase === 'seek') { if (waited > 600) s.phase = 'play'; return; }
+        if (n.position >= s.plan.end) { this._next(); return; }
+        this._setGain(gainAt(s.plan, n.position));
+      } catch (e) { this.end('The mix stopped: ' + (e.message || e)); }
+    }
+
+    _setGain(g) {
+      g = Math.round(g * 1000) / 1000;
+      if (g === this._gain) return;
+      this._gain = g; this.host.gain(g);
+    }
+  }
+
+  const api = { DJ, plan, gainAt, MODELS };
+  if (typeof module !== 'undefined' && module.exports) module.exports = api; else window.SSDJ = api;
+})();
