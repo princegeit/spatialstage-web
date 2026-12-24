@@ -68,6 +68,7 @@
       this.sources = null;
       this.playing = false;
       this.offset = 0; this.startedAt = 0;
+      this.next = null;                    // { song, onSwap, sources, when }: follows without a gap (queueSong)
       this.onEnded = null;
       this.onStateChange = null;
       this.recorder = null;
@@ -909,6 +910,7 @@
     // Forget the current song (and its buffers) - called before decoding the
     // next one so two full songs never have to fit in memory at once.
     unload() {
+      this.next = null;
       this.stop();
       this.song = null;
       this._changed();
@@ -1294,22 +1296,35 @@
 
     /* ---------------- transport ---------------- */
 
-    play() {
-      if (!this.song || this.playing) return;
-      const ctx = this.ctx;
-      const when = ctx.currentTime + 0.05;
-      this.sources = {};
-      let longest = null;
+    // A song's stems, all from `offset` at the time `when`.
+    _startSources(song, when, offset) {
+      const sources = {};
       for (const s of this.stems) {
-        const buf = this.song.buffers[s];
+        const buf = song.buffers[s];
         if (!buf) continue;
-        const src = ctx.createBufferSource();
+        const src = this.ctx.createBufferSource();
         src.buffer = buf;
         src.connect(this.nodes[s].input);
-        src.start(when, Math.min(this.offset, buf.duration));
-        this.sources[s] = src;
-        if (!longest || buf.duration > longest.buffer.duration) longest = src;
+        src.start(when, Math.min(offset, buf.duration));
+        sources[s] = src;
       }
+      return sources;
+    }
+
+    play() {
+      if (!this.song || this.playing) return;
+      // On a whole sample, so a queued song meets this one's last sample exactly.
+      const sr = this.ctx.sampleRate, when = Math.ceil((this.ctx.currentTime + 0.05) * sr) / sr;
+      this.offset = Math.round(this.offset * sr) / sr;
+      this._run(this._startSources(this.song, when, this.offset), when);
+      this._armNext();
+      this._changed();
+    }
+
+    _run(sources, when) {
+      this.sources = sources;
+      let longest = null;
+      for (const s in sources) if (!longest || sources[s].buffer.duration > longest.buffer.duration) longest = sources[s];
       // Stems from different files need not be the same length, so the song
       // ends when its longest stem does - ending on whichever came first
       // cut the song short and left the longer stems playing underneath the
@@ -1320,8 +1335,40 @@
       }
       this.startedAt = when;
       this.playing = true;
-      this._changed();
     }
+
+    /* A song that follows the one in the player without a gap (the DJ's mix, js/djweb.js). Songs here are as
+       loadSong leaves them in this.song, all stems equally long. onSwap: called once it is the one that plays. */
+    async playBuffers(song) { await this.ensure(); this.unload(); this.song = song; this.play(); }
+    queueSong(song, onSwap) {
+      this._disarmNext();
+      this.next = song ? { song, onSwap, sources: null, when: 0 } : null;
+      this._armNext();
+    }
+    hasNext() { return !!this.next; }
+    // Straight to the queued song, `sec` seconds in.
+    toNext(sec) {
+      if (!this.next) return false;
+      const was = this.playing;
+      this._stopSources(); this.playing = false;
+      this._takeNext(); this.offset = sec;
+      if (was) this.play(); else this._changed();
+      return true;
+    }
+    _armNext() {
+      const n = this.next;
+      if (!n || n.sources || !this.playing) return;
+      const when = this.startedAt + this.song.duration - this.offset;
+      if (when < this.ctx.currentTime + 0.02) return;      // too late to be exact: _finished starts it
+      n.when = when; n.sources = this._startSources(n.song, when, 0);
+    }
+    _disarmNext() {
+      const n = this.next;
+      if (!n || !n.sources) return;
+      for (const s in n.sources) { try { n.sources[s].stop(); } catch (e) {} }
+      n.sources = null;
+    }
+    _takeNext() { const n = this.next; this.next = null; this.song = n.song; this.offset = 0; if (n.onSwap) n.onSwap(); return n; }
 
     pause() {
       if (!this.playing) return;
@@ -1353,12 +1400,20 @@
     }
 
     _stopSources() {
+      this._disarmNext();
       if (!this.sources) return;
       for (const s in this.sources) { try { this.sources[s].onended = null; this.sources[s].stop(); } catch (e) {} }
       this.sources = null;
     }
 
     _finished() {
+      if (this.next) {
+        const n = this._takeNext();
+        this.playing = false;
+        if (n.sources) this._run(n.sources, n.when); else { this.sources = null; this.play(); }
+        this._changed();
+        return;
+      }
       this._stopSources();
       this.playing = false;
       this.offset = 0;

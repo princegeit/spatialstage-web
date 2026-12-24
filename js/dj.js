@@ -13,10 +13,15 @@
 //   key()            async: the Gemini API key, or ''
 //   changed()        view() is different: show it
 //   url              optional: another address for the API (tests)
+//   mix(songs, { seconds })   optional: the songs overlapped (djmix.js), as an object:
+//       start()      async: resolves when it plays (what played before goes on until then), rejects if it cannot
+//       now()        { i: which song, over: it has ended, mine: it is still what plays }
+//       skip()       jump to where the next song comes in; false if there is none yet
+//       cancel()     stop preparing the rest
 //
-// There is one player, so the songs of a set follow each other: out over the last 4 bars of one song's
-// drums, in 8 bars before the next one's. Both fades are worked out from the position in the song, so
-// pausing or seeking in the middle of one does no harm.
+// Without mix (or for one song) the songs follow each other: out over the last 4 bars of one song's drums, in
+// 8 bars before the next one's. Both fades are worked out from the position in the song, so pausing or
+// seeking in the middle of one does no harm.
 (function () {
   'use strict';
   const API = 'https://generativelanguage.googleapis.com/v1beta/models/';
@@ -34,18 +39,20 @@
 Facts:
 - The library is listed below: title | BPM | length | energy. "?" means not analysed yet. Use only titles from it, exactly as written. A BPM under 90 is often half the real tempo (68 can be 136).
 - You cannot hear the songs. Never describe how a song sounds or guess its genre as if you knew; you may say a choice is based on the title or artist.
-- There is one player: the songs of a set follow each other with a fade out and a fade in. They do not overlap and are not beat-matched. Do not claim otherwise. If asked to overlap songs or to mix stems of different songs, say it cannot do that yet.
+- The songs of a set overlap like a DJ mix: matched in tempo and on the beat where both have a steady kick and their BPM are within 8% of each other, with drums and bass changing over on a bar line; otherwise a plain crossfade. Preparing it takes from some seconds to a minute; what is playing goes on until then. So right after play_set, say the mix is coming, not that it plays.
+- With overlap false the songs just follow each other with a fade. Use it only if the user asks for no overlap.
+- It cannot put a stem of one song on top of another song (a mashup) yet. Say so if asked.
 
 How to act:
-- Asked to play something: call play_set right away with a sensible choice, 5 songs for a mix unless told otherwise, one song if one was asked for. Neighbouring songs should be close in BPM. Do not ask for permission first.
+- Asked to play something: call play_set right away with a sensible choice, 5 songs for a mix unless told otherwise, one song if one was asked for. Neighbouring songs should be close in BPM, within 5% if possible, or half or double. Do not ask for permission first.
 - "Next", "stop", "what is playing": use the tools.
 - Only say something is playing if a tool result says so.
 - Answer in the user's language, in one to three short sentences of plain text, no markdown. The window already shows the running order, so do not repeat it.`;
 
   const str = (description) => ({ type: 'STRING', description });
   const TOOLS = [
-    { name: 'play_set', description: 'Play these songs now, in this order, instead of whatever is playing.',
-      parameters: { type: 'OBJECT', properties: { titles: { type: 'ARRAY', items: { type: 'STRING' }, description: 'Titles exactly as in the library.' }, seconds_per_song: { type: 'NUMBER', description: 'Cut every song to this many seconds, for a quick preview. Leave out for whole songs.' } }, required: ['titles'] } },
+    { name: 'play_set', description: 'Play these songs, in this order, instead of whatever is playing.',
+      parameters: { type: 'OBJECT', properties: { titles: { type: 'ARRAY', items: { type: 'STRING' }, description: 'Titles exactly as in the library.' }, seconds_per_song: { type: 'NUMBER', description: 'Cut every song to this many seconds, for a quick preview. Leave out for whole songs.' }, overlap: { type: 'BOOLEAN', description: 'Default true.' } }, required: ['titles'] } },
     { name: 'skip_song', description: 'Fade to the next song of the set that is playing.' },
     { name: 'stop_music', description: 'End the set and pause the music.' },
     { name: 'now_playing', description: 'What is playing, how far in, and what is left of the set.' },
@@ -74,7 +81,7 @@ How to act:
       this.log = [];          // what the window shows: { who: 'you' | 'dj' | 'note', text }
       this.turns = [];        // what Gemini gets back: its own content objects, untouched
       this.busy = false;
-      this.set = null;        // { songs, i, seconds, phase: load | seek | play, at, plan }
+      this.set = null;        // { songs, i, seconds, phase: load | seek | play, at, plan }, or with mix: { songs, i, mix, phase: prepare | mix }
       this.rest = {};         // model -> not before this time
       this.run = 0;           // goes up on clear, so an answer still on its way is dropped
       this._gain = 1; this._timer = null;
@@ -82,15 +89,19 @@ How to act:
 
     view() {
       const s = this.set;
-      return { log: this.log, busy: this.busy, set: s && { titles: s.songs.map((x) => x.title), i: s.i } };
+      return { log: this.log, busy: this.busy, set: s && { titles: s.songs.map((x) => x.title), i: s.i, preparing: s.phase === 'prepare' } };
     }
 
     async handle(m) {
       if (!m || typeof m !== 'object') return;
       if (m.clear) { this.run++; this.busy = false; this.log = []; this.turns = []; this.host.changed(); }
       if (m.skip) this.skip();
-      if (m.stop) this.end('The mix has ended. The song that was on keeps playing.');
-      if (Array.isArray(m.play)) { const r = await this.play(m.play, m.seconds); if (r.error) this.note(r.error); }
+      if (m.stop) {
+        const s = this.set;
+        if (s && s.phase === 'mix') await this._fadeOut('The mix has ended.');
+        else this.end(s && s.mix ? 'The mix was called off.' : 'The mix has ended. The song that was on keeps playing.');
+      }
+      if (Array.isArray(m.play)) { const r = await this.play(m.play, m.seconds, m.overlap); if (r.error) this.note(r.error); }
       if (typeof m.say === 'string' && m.say.trim()) await this.say(m.say.trim().slice(0, 1000));
     }
 
@@ -153,17 +164,24 @@ How to act:
 
     async _generate(key, system) {
       const body = JSON.stringify({ systemInstruction: { parts: [{ text: system }] }, contents: this.turns, tools: [{ functionDeclarations: TOOLS }] });
-      let why = '';
+      let why = '', lost = 0;
       const now = Date.now();
       const ready = MODELS.filter((m) => !(this.rest[m] > now));
-      for (const model of ready.length ? ready : MODELS) {
+      const todo = [...(ready.length ? ready : MODELS)];
+      while (todo.length) {
+        const model = todo.shift();
         const stop = new AbortController(), timer = setTimeout(() => stop.abort(), TIMEOUT_MS);
         let res, data;
         try {
           res = await fetch((this.host.url || API) + model + ':generateContent', { method: 'POST', signal: stop.signal, headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key }, body });
           data = await res.json();
         } catch (e) {
-          if (!stop.signal.aborted && !res) throw new Error('Cannot reach Gemini. Is this device online?');
+          if (!stop.signal.aborted && !res) {              // no connection: often gone a moment later
+            console.warn('DJ: no connection to Gemini:', (e.cause && (e.cause.code || e.cause.message)) || e.message);
+            if (++lost > 2) throw new Error('Cannot reach Gemini. Is this device online?');
+            await new Promise((r) => setTimeout(r, lost * 1500));
+            todo.unshift(model); continue;
+          }
           why = 'busy'; this.rest[model] = Date.now() + BUSY_REST_MS; continue;
         } finally { clearTimeout(timer); }
         if (res.ok) {
@@ -183,12 +201,12 @@ How to act:
 
     async _tool(name, a) {
       try {
-        if (name === 'play_set') return await this.play(a.titles, a.seconds_per_song);
+        if (name === 'play_set') return await this.play(a.titles, a.seconds_per_song, a.overlap);
         if (name === 'skip_song') return this.skip();
-        if (name === 'stop_music') { this.host.pause(); this.end(); return { ok: 'paused' }; }
+        if (name === 'stop_music') { this.end(); this.host.pause(); return { ok: 'paused' }; }
         if (name === 'now_playing') {
           const n = this.host.now(), s = this.set, all = await this.host.songs(), cur = all.find((x) => x.name === n.song);
-          return { playing: !!n.playing, title: cur ? cur.title : null, position: time(n.position), length: cur ? time(cur.duration) : null, next: s ? s.songs.slice(s.i + 1).map((x) => x.title) : [] };
+          return { playing: !!n.playing, preparing_a_mix: !!(s && s.phase === 'prepare'), title: s && s.phase === 'mix' ? s.songs[s.i].title : cur ? cur.title : null, position: time(n.position), length: cur ? time(cur.duration) : null, next: s ? s.songs.slice(s.i + 1).map((x) => x.title) : [] };
         }
         if (name === 'inspect_song') {
           const s = this._find(await this.host.songs(), a.title);
@@ -210,19 +228,67 @@ How to act:
 
     /* ---- the set ---- */
 
-    async play(titles, seconds) {
+    async play(titles, seconds, overlap) {
       const all = await this.host.songs(), songs = [], missing = [];
       for (const t of (Array.isArray(titles) ? titles : []).slice(0, 50)) { const s = this._find(all, t); if (s) songs.push(s); else missing.push(String(t)); }
       if (!songs.length) return { error: missing.length ? 'Not in the library: ' + missing.join(', ') : 'No songs given.' };
-      this.set = { songs, i: -1, seconds: Math.max(0, Number(seconds) || 0) };
-      this._next();
+      seconds = Math.max(0, Number(seconds) || 0);
+      if (this.set) { if (this.set.mix) this.set.mix.cancel(); this._setGain(1); }
+      const mix = this.host.mix && overlap !== false && songs.length > 1;
+      if (mix) this._mix(songs, seconds);
+      else { this.set = { songs, i: -1, seconds }; this._next(); }
       if (!this._timer) this._timer = setInterval(() => this._tick(), TICK_MS);
-      return Object.assign({ playing: songs.map((s) => s.title) }, missing.length ? { not_in_library: missing } : {});
+      return Object.assign({ [mix ? 'being_prepared' : 'playing']: songs.map((s) => s.title) }, missing.length ? { not_in_library: missing } : {});
+    }
+
+    // The songs overlapped: the host renders them and says when they play.
+    async _mix(songs, seconds) {
+      const s = this.set = { songs, i: -1, phase: 'prepare', mix: this.host.mix(songs, { seconds }) };
+      this.host.changed();
+      try {
+        await s.mix.start();
+        if (this.set !== s) return;
+        s.i = 0; s.phase = 'mix'; this.host.changed();
+      } catch (e) {
+        if (this.set !== s) return;
+        s.mix.cancel();
+        this.note('Could not overlap these songs (' + (e.message || e) + '), so they follow each other.');
+        this.set = { songs, i: -1, seconds }; this._next();
+      }
+    }
+
+    // The level to 0 or 1 in steps, for a mix (which has no fades of its own to work out from the position).
+    async _ramp(to, ms) {
+      const from = this._gain, n = Math.ceil(ms / 40);
+      for (let i = 1; i <= n; i++) { this._setGain(from + (to - from) * i / n); await new Promise((r) => setTimeout(r, 40)); }
+    }
+    async _fadeOut(text) {
+      const s = this.set;
+      s.phase = 'out'; await this._ramp(0, 1500);
+      if (this.set !== s) return;
+      this.host.pause(); await new Promise((r) => setTimeout(r, 300));
+      if (this.set === s) this.end(text);
+    }
+    async _skipMix(s) {
+      s.phase = 'skip'; await this._ramp(0, 500);
+      if (this.set !== s) return;
+      const went = s.mix.skip();
+      await new Promise((r) => setTimeout(r, went ? 700 : 50));
+      if (this.set !== s) return;
+      s.phase = 'mix'; this._tick(); await this._ramp(1, 500);
+      if (!went && this.set === s) this.note('The next song is still being prepared.');
     }
 
     skip() {
       const s = this.set;
       if (!s) return { error: 'No set is playing.' };
+      if (s.mix) {
+        if (s.phase === 'prepare') return { error: 'The mix is still being prepared.' };
+        if (s.phase !== 'mix') return { ok: 'on its way' };
+        if (s.i + 1 >= s.songs.length) { this._fadeOut('The set is over.'); return { ok: 'that was the last song' }; }
+        this._skipMix(s);
+        return { ok: 'next: ' + s.songs[s.i + 1].title };
+      }
       const pos = this.host.now().position;
       if (s.phase === 'play') {
         // Out over two seconds from here, from whatever level it is at now.
@@ -235,6 +301,7 @@ How to act:
     // The set is over; whatever plays goes on at the user's own level.
     end(text) {
       if (!this.set) return;
+      if (this.set.mix) this.set.mix.cancel();
       this.set = null;
       clearInterval(this._timer); this._timer = null;
       this._setGain(1);
@@ -263,6 +330,14 @@ How to act:
       const s = this.set;
       if (!s) return;
       try {
+        if (s.mix) {
+          if (s.phase !== 'mix') return;
+          const m = s.mix.now();
+          if (m.over) { this.host.pause(); this.end('The set is over.'); }
+          else if (!m.mine) this.end('Another song was picked, so the mix stopped here.');
+          else if (m.i !== s.i) { s.i = m.i; this.host.changed(); }
+          return;
+        }
         const n = this.host.now(), song = s.songs[s.i], here = n.song === song.name, waited = Date.now() - s.at;
         if (s.phase === 'load') {
           if (here && n.playing && n.position < 5 && waited > 500) {

@@ -1199,7 +1199,7 @@ let setupStore = SSSetups.load();
 let loaded = { source: 'preset', n: 0, modified: false };
 
 const presetLabel = (p) => 'P' + p.n + (p.name ? ' · ' + p.name : '');
-const currentSongName = () => (songs[songIndex] ? songs[songIndex].name : null);
+const currentSongName = () => (songs[songIndex] ? songs[songIndex].name : loadedSong ? loadedSong.name : null);
 const hasAttached = (name) => !!(name && setupStore.songs[name]);
 
 function storeSetups() {
@@ -3837,14 +3837,28 @@ radar.before(perform.note);
 let djKnown = pref('djBeats', {});
 const djId = (s) => s.name + '|' + Math.round(s.duration || 0);
 function djLearn() {
-  const b = engine.song && loadedSong && engine.beatsOf();
+  const b = engine.song && songs.includes(loadedSong) && engine.beatsOf();   // not of a mix
   if (!b || b.status !== 'ready' || djKnown[djId(loadedSong)]) return;
   const d = b.data.stems.drums, beats = (d && d.beats) || [], song = b.data.song || {}, r = (x) => (typeof x === 'number' ? Math.round(x * 100) / 100 : null);
   djKnown[djId(loadedSong)] = { bpm: r(song.bpm), confidence: r(song.confidence), level: r(song.level), drumsIn: beats.length ? r(beats[0]) : null, drumsOut: beats.length ? r(beats[beats.length - 1]) : null };
   const names = Object.keys(djKnown); if (names.length > 500) delete djKnown[names[0]];
   setPref('djBeats', djKnown);
 }
+// The songs of a set overlapped (js/djweb.js). While they play, the player holds no song of the list. A phone
+// has no memory for it: there the songs follow each other.
+const djMix = isPhone ? undefined : (set, { seconds }) => SSDJWeb.mix({
+  engine, seconds, rate: (engine.ctx && engine.ctx.sampleRate) || 44100,
+  songs: set.map((s) => songs.find((x) => x.name === s.name)),
+  decode: async (song) => { await engine.ensure(); return SSSongs.decodeSong(song, engine, () => {}); },
+  loaded: (name) => {
+    loadSeq++; loading = null; songIndex = -1;
+    loadedSong = { name, slots: [] };
+    songHint.textContent = ''; applySongSetup(name);
+    renderSongs(); refreshTransportButtons(); refreshCards(); requestRadar();
+  },
+});
 const dj = new SSDJ.DJ({
+  mix: djMix,
   songs: async () => { djLearn(); return songs.map((s) => Object.assign({ name: s.name, title: s.name, duration: s.duration || null }, djKnown[djId(s)])); },
   now: () => ({ song: loadedSong ? loadedSong.name : null, playing: engine.playing, position: engine.song ? engine.position() : 0 }),
   play: (name) => { const i = songs.findIndex((s) => s.name === name); if (i >= 0) loadSongIndex(i, true); },

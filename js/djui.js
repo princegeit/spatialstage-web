@@ -19,6 +19,7 @@
   .dj-set { padding: 10px 14px; border-bottom: 1px solid rgba(255,255,255,0.1); font-size: 0.78rem; }
   .dj-set ol { margin: 0 0 8px; padding: 0 0 0 20px; max-height: 108px; overflow-y: auto; color: #aaa; line-height: 1.45; }
   .dj-set li.done { color: #777; } .dj-set li.on { color: #0f8; font-weight: 700; }
+  .dj-prep { margin: 0 0 6px; color: #fc9; }
   .dj-set div { display: flex; gap: 8px; }
   .dj-log { flex: 1; min-height: 0; overflow-y: auto; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; font-size: 0.86rem; line-height: 1.4; }
   .dj-log p { margin: 0; padding: 8px 11px; border-radius: 12px; max-width: 86%; white-space: pre-wrap; overflow-wrap: anywhere; align-self: flex-start; background: rgba(255,255,255,0.08); }
@@ -47,7 +48,8 @@
         button('dj-small', 'Clear chat', () => page.send({ clear: true })), button('dj-small', 'Close', () => this.toggle()));
       this.setEl = make('div', 'dj-set'); this.listEl = make('ol');
       const row = make('div'); row.append(button('dj-small', 'Next song', () => page.send({ skip: true })), button('dj-small', 'End the mix', () => page.send({ stop: true })));
-      this.setEl.append(this.listEl, row);
+      this.prepEl = make('p', 'dj-prep', 'Preparing the mix. It starts by itself in a moment.');
+      this.skipBtn = row.firstChild; this.setEl.append(this.prepEl, this.listEl, row);
       this.logEl = make('div', 'dj-log'); this.logEl.setAttribute('aria-live', 'polite');
       this.keyEl = this._keyForm();
       this.form = make('form'); this.input = make('input'); this.input.placeholder = 'Ask the DJ'; this.input.maxLength = 1000; this.input.setAttribute('aria-label', 'Message to the DJ');
@@ -87,6 +89,7 @@
       this.keyEl.hidden = !need; this.form.hidden = need; this.sendBtn.disabled = !!v.busy;
       this.setEl.hidden = !v.set;
       if (v.set) {
+        this.prepEl.hidden = !v.set.preparing; this.skipBtn.disabled = !!v.set.preparing;
         this.listEl.replaceChildren(...v.set.titles.map((t, i) => make('li', i < v.set.i ? 'done' : i === v.set.i ? 'on' : '', t)));
         if (this._at !== v.set.i) { this._at = v.set.i; const li = this.listEl.children[v.set.i]; if (li) this.listEl.scrollTop = li.offsetTop - this.listEl.offsetTop - 20; }
       }
