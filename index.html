@@ -78,11 +78,10 @@
   .solo-btn.on { background: rgba(255,208,0,0.2); border-color: #fc0; color: #fc0; }
   .mute-btn.muted { background: rgba(255,60,60,0.22); border-color: #f55; color: #f88; }
   .card-row2 { display: flex; gap: 5px; margin-top: 6px; }
-  .spatial-btn, .center-btn { flex: 1; }
+  .center-btn { flex: 1; }
   /* A stem card opens its spatial menu; the open one is outlined. */
   .stem-card { cursor: pointer; }
   .stem-card.sel { border-color: currentColor; }
-  .spatial-btn.on { background: rgba(199,125,255,0.18); border-color: #c77dff; color: #d39bff; }
   .stem-card.muted { opacity: 0.55; }
 
   /* --- spatial (pd/spatial) advanced panel: one shared panel for whichever
@@ -318,7 +317,7 @@
   .led-btn { display: flex; align-items: center; justify-content: center; gap: 5px; }
   .led-btn .swatch { width: 9px; height: 9px; border-radius: 50%; display: inline-block; background: #333; }
   .led-btn.open { background: rgba(255,255,255,0.16); }
-  .led-btn.open:not(.on), .ext-btn.open:not(.on), .fx-btn.open:not(.on) { color: #eee; }
+  .led-btn.open:not(.on) { color: #eee; }
   .led-btn[hidden] { display: none; }
   #ledPanel, #outputPanel { margin-top: 12px; padding-top: 12px; border-top: 1px solid rgba(255,255,255,0.08); }
   #surroundPanel { margin-bottom: 10px; }
@@ -410,8 +409,6 @@
   .stem-slots i.on { opacity: 1; }
 
   /* --- per-stem phone / camera switches --- */
-  .phone-btn.on { background: rgba(77,184,255,0.18); border-color: #4db8ff; color: #4db8ff; }
-  .cam-btn.on { background: rgba(255,204,51,0.18); border-color: #ffcc33; color: #ffcc33; }
 
   /* --- app shell: the page scrolls as a whole, and the windows that fit the
      screen stay in view meanwhile (.stick, SSUI.keepInView). A rail of icons on
@@ -438,24 +435,18 @@
   #songCol > #songList { flex: none; max-height: 60vh; overflow-y: auto; overscroll-behavior: contain; }
 
   /* --- per-stem phone / camera switches --- */
-  .phone-btn.on { background: rgba(77,184,255,0.18); border-color: #4db8ff; color: #4db8ff; }
-  .cam-btn.on { background: rgba(255,204,51,0.18); border-color: #ffcc33; color: #ffcc33; }
   .close-btn { background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.14); color: #aaa; border-radius: 7px;
                width: 30px; height: 28px; font-size: 1.05rem; line-height: 1; cursor: pointer; flex: none; }
   .close-btn:hover { color: #eee; background: rgba(255,255,255,0.12); }
   #sideCol #spatialPanel, #sideCol #ledPanel, #sideCol #extPanel, #sideCol #fxPanel, #sideCol #sepPanel { margin: 0 0 12px; padding: 0; border-top: none; }
   #sideCol #spatialPanel:not([hidden]) ~ #fxPanel:not([hidden]) { margin-top: 18px; padding-top: 12px; border-top: 1px solid rgba(255,255,255,0.1); }
   /* --- effects (js/effects.js) --- */
-  .fx-btn.on { color: #d3a8ff; border-color: rgba(197,140,255,0.6); background: rgba(197,140,255,0.12); }
-  .fx-btn.open { background: rgba(255,255,255,0.16); }
   .fx-now { display: flex; align-items: center; gap: 12px; margin: 10px 0 4px; }
   .fx-dial { width: 64px; height: 64px; flex: none; }
   .fx-dial .knob-ptr { stroke: #c58cff; }
   .fx-dial .knob-hub { stroke: #c58cff; }
   .fx-arc { fill: none; stroke: #c58cff; stroke-width: 4; stroke-linecap: round; opacity: 0.85; }
   .fx-val { font-size: 1.3rem; font-weight: 800; color: #c58cff; font-variant-numeric: tabular-nums; }
-  .ext-btn.on { color: #ffb347; border-color: rgba(255,179,71,0.6); background: rgba(255,179,71,0.12); }
-  .ext-btn.open { background: rgba(255,255,255,0.16); }
   .stem-card[hidden] { display: none; }
   .online-row { display: flex; gap: 6px; margin: 4px 0; }
   .online-row input { flex: 1; min-width: 0; background: #1c1c1c; color: #eee; border: 1px solid rgba(255,255,255,0.2); border-radius: 8px; padding: 8px; font-size: 0.8rem; }
@@ -1086,6 +1077,24 @@
       <span class="field-label" id="masterVolLabel">Master 40%</span>
       <input type="range" id="masterVolSlider" min="0" max="1" step="0.01" value="0.4" aria-label="Master volume">
     </div>
+    <div class="list-head">
+      <span class="field-label">Playlist &mdash; drag &#8942;&#8942; to reorder</span>
+      <button class="link-btn" id="playlistResetBtn" title="Put the playlist back in A-Z order">Reset A&ndash;Z</button>
+    </div>
+    <div id="songList"></div>
+    <div class="hint" id="songHint"></div>
+    <div class="drop-zone" id="dropZone" role="button" tabindex="0" aria-label="Add songs">
+      <strong>Add songs</strong> &mdash; tap or drop files or folders here<br>
+      a show WAV from the Pd rig, or separate stems named vocals / drums / bass / guitar / piano / other (and kick / snare / toms / hihat / ride / crash)
+      <br><button type="button" class="linklike" id="folderBtn" hidden>or choose a folder of stems</button>
+    </div>
+    <input type="file" id="fileInput" multiple accept=".wav,.flac,.mp3,.m4a,.ogg,.opus,.aif,.aiff,audio/*">
+    <input type="file" id="folderInput" webkitdirectory multiple>
+    <div class="helper-bar" id="helperBar">
+      <span class="helper-dot" id="helperDot"></span>
+      <span class="helper-text" id="helperText">Split plain songs into stems</span>
+      <button type="button" class="helper-open" id="helperOpenBtn">Set up</button>
+    </div>
     <div class="mode-row" style="margin-top:0">
       <span class="field-label">Record as</span>
       <div class="seg-row" id="recordFormatRow">
@@ -1102,6 +1111,7 @@
       <div class="preset-row">
         <select id="presetSel" title="What the stems are set from - pick a preset to load it" aria-label="Stem setup"></select>
       </div>
+      <details class="ss-more"><summary>Save, attach to the song, export</summary>
       <div class="preset-row">
         <input type="text" id="presetName" maxlength="60" placeholder="Preset name" aria-label="Preset name">
         <button id="presetNewBtn" title="Save the current setup as a new named preset">Save as new</button>
@@ -1115,26 +1125,9 @@
         <button id="presetExportBtn" title="Download every preset and attached setup as one file - opens on the Pd rig too">Export</button>
         <button id="presetImportBtn" title="Add presets and song setups from an exported file (this page's or the Pd rig's)">Import</button>
       </div>
+      </details>
       <input type="file" id="presetFileInput" accept=".json,application/json">
       <div class="hint" id="presetHint"></div>
-    </div>
-    <div class="drop-zone" id="dropZone" role="button" tabindex="0" aria-label="Add songs">
-      <strong>Add songs</strong> &mdash; tap or drop files or folders here<br>
-      a show WAV from the Pd rig, or separate stems named vocals / drums / bass / guitar / piano / other (and kick / snare / toms / hihat / ride / crash)
-      <br><button type="button" class="linklike" id="folderBtn" hidden>or choose a folder of stems</button>
-    </div>
-    <input type="file" id="fileInput" multiple accept=".wav,.flac,.mp3,.m4a,.ogg,.opus,.aif,.aiff,audio/*">
-    <input type="file" id="folderInput" webkitdirectory multiple>
-    <div class="list-head">
-      <span class="field-label">Playlist &mdash; drag &#8942;&#8942; to reorder</span>
-      <button class="link-btn" id="playlistResetBtn" title="Put the playlist back in A-Z order">Reset A&ndash;Z</button>
-    </div>
-    <div id="songList"></div>
-    <div class="hint" id="songHint"></div>
-    <div class="helper-bar" id="helperBar">
-      <span class="helper-dot" id="helperDot"></span>
-      <span class="helper-text" id="helperText">Split plain songs into stems</span>
-      <button type="button" class="helper-open" id="helperOpenBtn">Set up</button>
     </div>
     <div class="mode-row">
       <span class="field-label">Panner</span>
@@ -1245,6 +1238,7 @@
 <script src="js/djui.js"></script>
 <script src="js/decks.js"></script>
 <script src="js/deckui.js"></script>
+<script src="js/stageui.js"></script>
 <script src="js/app.js"></script>
 </body>
 </html>

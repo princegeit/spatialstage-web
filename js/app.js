@@ -133,6 +133,46 @@ function refreshStatus() {
 
 /* ---------------- stem cards ---------------- */
 
+// The bar with what plays, the lower half of the cards and the playlist's columns (js/stageui.js, the rig page's same file).
+let deviceList = [];         // the sound inputs the browser named last
+async function listDevices() { const l = await engine.inputDevices().catch(() => null); if (l) { deviceList = l.filter((d) => d.deviceId && d.deviceId !== 'default'); stage.cards(); } return l || []; }
+const inputPick = SSStage.inputKit({
+  isInput: (s) => IS_INPUT.has(s), deck: (s) => { const v = decks.view().decks[INPUT_STEMS.indexOf(s)]; return !!(v && v.heard); },
+  device: (s) => (liveSettings[s].pair ? liveSettings[s].deviceId : null),
+  devices: (s) => {
+    const l = liveSettings[s], list = [{ value: '', label: 'Default input' }, ...(isPhone ? [] : [{ value: engine.tabAudioId, label: 'A browser tab' }, { value: engine.systemAudioId, label: 'Sound of this computer' }]), ...deviceList.map((d) => ({ value: d.deviceId, label: d.label || 'Sound input' }))];
+    if (l.pair && !list.some((d) => d.value === l.deviceId)) list.push({ value: l.deviceId, label: l.label || 'Sound input' }); return list;
+  },
+  setDevice: async (s, id) => {
+    const l = liveSettings[s]; if (id === null) l.pair = 0; else { const d = deviceList.find((x) => x.deviceId === id); Object.assign(l, { deviceId: id, pair: l.pair || 1, label: d ? d.label : '' }); }
+    saveLive(); refreshExtPanel(); await applyLive(s, false, id === engine.tabAudioId); if (id !== null) listDevices();
+  },
+  link: (s) => ({ title: onlineSettings[s].title, ready: engine.hasOnline(s), playing: engine.onlinePlaying(s) }), playLink: (s, on) => { engine.playOnline(s, on); onlineRefresh(); },
+  instruments: SSSynth.INSTRUMENTS, instrument: (s) => instruments.status().stems[s].inst, setInstrument: (s, id) => { instruments.handle({ stem: s, param: 'inst', value: id }, 'panel'); synthSoon(); refreshCards(); },
+  settings: (s) => { if (activeExtStem !== s) openExtPanel(s); },
+});
+const stage = SSStage.create({
+  stems: ALL_STEMS, title: stemTitle, colour: (s) => STEM_COLOR[s], isInput: (s) => IS_INPUT.has(s), level: (s) => engine.levelOf(s), muted: (s) => mutedStems.has(s), silent: (s) => engine.silent(s),
+  absent: (s) => (IS_INPUT.has(s) || !stemAbsent(s) ? '' : inSeparation(s) ? 'Part of ' + inSeparation(s).slice(3) : engine.song ? 'Not in this song' : ''),
+  now: () => ({ name: loadedSong ? loadedSong.name : null, title: loadedSong ? loadedSong.name : loading ? loading.song.name : '', playing: engine.playing, duration: engine.song ? engine.song.duration : 0, loading: loading ? loading.pct : null, sep: sep.on && !engine.playing }),
+  sepStems: () => SEP_STEMS, dj: () => dj.view().now || null, decks: () => decks.view(),
+  sources: (s) => {
+    const out = [], l = engine.live[s]; if (l) out.push({ kind: 'device', name: l.deviceId === engine.tabAudioId ? 'A browser tab' : l.deviceId === engine.systemAudioId ? 'Sound of this computer' : liveSettings[s].label || 'Default input' });
+    if (IS_INPUT.has(s)) { if (engine.onlinePlaying(s)) out.push({ kind: 'link', name: onlineSettings[s].title || 'Online audio' }); const n = synthUi.label(s); if (n) out.push({ kind: 'synth', name: n }); } return out;
+  },
+  inputs: inputPick.list, input: inputPick.of, setInput: inputPick.set, motion: (s) => motionPick.of(s), setMotion: (s, v) => motionPick.set(s, v),
+  effects: SSEffects.LIST, effect: (s) => fxSt[s].fx, setEffect: pickEffect,
+  open: (s, what) => { if (what === 'input') { if (synthUi.label(s) && !(activeExtStem === s)) openSynthPanel(s); else openExtPanel(s); } else if (what === 'effect') openFxPanel(s); else { panelMode = ctl[s] === 'phone' || ctl[s] === 'cam' ? ctl[s] : 'spatial'; openSpatialPanel(s); } },
+  opened: (s, what) => (what === 'input' ? activeExtStem === s || (synthOpen() && synthUi.stem === s) : what === 'effect' ? activeFxStem === s : activeSpatialStem === s),
+  show: () => { if (window.railShow) railShow('stemCol'); },
+  library: () => decks.library(), songs: () => songs.map((s) => ({ name: s.name, title: s.name, duration: s.duration || null })),
+});
+// An effect nothing turns the knob of stands still: it is given the motion of the Spatial menu.
+function pickEffect(s, id) {
+  sendFx(s, 'fx', id); if (id && !fxSt[s].ctl) sendFx(s, 'ctl', 'spatial');
+  refreshFxPanel(); refreshCards();
+}
+
 function buildCards() {
   stemGrid.textContent = '';
   for (const stem of ALL_STEMS) {
@@ -146,7 +186,7 @@ function buildCards() {
         '<span class="stem-name">' + stemTitle(stem) + '</span>' +
         '<span class="stem-note"></span>' +
       '</div>' +
-      '<div class="level"><div class="level-fill"></div></div>' +
+      '<div class="level"><div class="level-fill"></div></div>' + SSStage.now +
       '<div class="card-row">' +
         '<div class="knob" data-stem="' + stem + '" tabindex="0" role="slider" aria-label="' + stem + ' position, degrees"' +
           ' aria-valuemin="-180" aria-valuemax="180" title="Drag or tap to place · arrow keys nudge · Home centres">' +
@@ -161,29 +201,17 @@ function buildCards() {
           ' aria-valuemin="0" aria-valuemax="100" title="Level · double-click resets to 100%">' +
           '<div class="fader-fill"></div><div class="fader-cap"></div>' +
         '</div>' +
+        '<div class="sc-sw">' +
+          '<button class="tog-btn mute-btn" title="Mute">MUTE</button>' +
+          '<button class="tog-btn solo-btn" title="Solo: hear only the soloed stems (several can be soloed). Mute and fader are left as they are.">SOLO</button>' +
+          '<button class="tog-btn arm-btn" title="Armed: it moves (the slider, and whatever is chosen under Motion). Unarmed: it stays where it was placed.">ARM</button>' +
+        '</div>' +
       '</div>' +
       '<div class="card-meta">' +
         '<span class="stem-az">0&deg;</span>' +
-        '<button class="tog-btn arm-btn" title="Armed: follows the rotate slider, phone and hands. Unarmed: parks at centre.">ARM</button>' +
-      '</div>' +
-      '<div class="card-row2">' +
-        '<button class="tog-btn mute-btn">MUTE</button>' +
-        '<button class="tog-btn solo-btn" title="Solo: hear only the soloed stems (several can be soloed). Mute and fader are left as they are.">SOLO</button>' +
-      '</div>' +
-      '<div class="card-row2">' +
-        '<button class="tog-btn phone-btn" title="Phone motion turns this stem (when armed)">PHONE</button>' +
-        '<button class="tog-btn cam-btn" title="Camera hand tracking moves this stem (when armed)">CAM</button>' +
-      '</div>' +
-      '<div class="card-row2">' +
-        '<button class="tog-btn center-btn">CENTER</button>' +
-        '<button class="tog-btn spatial-btn" title="Spatial motion on/off (FFT / preset motion, set in the spatial menu)">SPATIAL</button>' +
-      '</div>' +
-      '<div class="card-row2">' +
+        '<button class="tog-btn center-btn" title="Put it in front">Centre</button>' +
         '<button class="tog-btn led-btn" hidden><span class="swatch"></span>LED</button>' +
-        '<button class="tog-btn ext-btn" title="External input: sound from a mic or line-in into this stem">EXT</button>' +
-        '<button class="tog-btn fx-btn" title="Effects: reverb, echo, flanger, filters... with the knob turned by motion">FX</button>' +
-      '</div>' +
-      (IS_INPUT.has(stem) ? '<div class="card-row2"><button class="tog-btn inst-btn">INSTRUMENT</button></div>' : '');
+      '</div>' + stage.foot(stem);
     stemGrid.appendChild(card);
     cards[stem] = {
       card,
@@ -197,25 +225,15 @@ function buildCards() {
       arm: card.querySelector('.arm-btn'),
       mute: card.querySelector('.mute-btn'),
       solo: card.querySelector('.solo-btn'),
-      phone: card.querySelector('.phone-btn'),
-      cam: card.querySelector('.cam-btn'),
-      spatial: card.querySelector('.spatial-btn'),
       led: card.querySelector('.led-btn'),
-      ext: card.querySelector('.ext-btn'),
-      fx: card.querySelector('.fx-btn'),
-      inst: card.querySelector('.inst-btn'),
       level: card.querySelector('.level-fill'),
       note: card.querySelector('.stem-note'),
     };
-    cards[stem].fx.addEventListener('click', () => openFxPanel(stem));
-    if (cards[stem].inst) cards[stem].inst.addEventListener('click', () => openSynthPanel(stem));
+    stage.bind(stem, card);
     cards[stem].mute.addEventListener('click', () => setMuted(stem, !mutedStems.has(stem)));
     cards[stem].solo.addEventListener('click', () => setSolo(stem, !soloStems.has(stem)));
     cards[stem].arm.addEventListener('click', () => setArmed(stem, !selectedStems.has(stem)));
-    cards[stem].phone.addEventListener('click', () => openMotion(stem, 'phone'));
-    cards[stem].cam.addEventListener('click', () => openMotion(stem, 'cam'));
     card.querySelector('.center-btn').addEventListener('click', () => centerStem(stem));
-    cards[stem].spatial.addEventListener('click', () => openMotion(stem, 'spatial'));
     // An audio file dropped on a card becomes that stem (adds it, or replaces what it had).
     card.addEventListener('dragover', (ev) => {
       if (!draggingFiles(ev)) return;
@@ -233,11 +251,10 @@ function buildCards() {
       dropOnStem(stem, [...ev.dataTransfer.files].find((f) => /\.(wav|wave|flac|mp3|m4a|aac|mp4|ogg|oga|opus|webm|aif|aiff|caf)$/i.test(f.name) || (f.type || '').startsWith('audio/')));
     });
     card.addEventListener('click', (ev) => {   // anywhere on the card but its controls
-      if (ev.target.closest('button, .knob, .fader')) return;
+      if (ev.target.closest('button, .knob, .fader, .sc-pick')) return;
       if (activeSpatialStem !== stem) { panelMode = ctl[stem] === 'phone' || ctl[stem] === 'cam' ? ctl[stem] : 'spatial'; openSpatialPanel(stem); }
     });
     cards[stem].led.addEventListener('click', () => openLedPanel(stem));
-    cards[stem].ext.addEventListener('click', () => openExtPanel(stem));
     bindKnob(card.querySelector('.knob'), stem);
     bindFader(card.querySelector('.fader'), stem);
   }
@@ -289,6 +306,7 @@ function refreshPointers() {
 }
 
 function refreshMeters() {
+  stage.levels();
   for (const stem of ALL_STEMS) {
     const k = cards[stem];
     if (k) setStyle(k.level, 'transform', 'scaleX(' + engine.levelOf(stem).toFixed(3) + ')');
@@ -296,6 +314,7 @@ function refreshMeters() {
 }
 
 function refreshCards() {
+  stage.cards();
   refreshPointers();
   stemGrid.classList.toggle('no-parts', !songHasParts());
   const ledOn = led.configured;
@@ -303,33 +322,11 @@ function refreshCards() {
     const k = cards[stem];
     if (!k) continue;
     k.card.hidden = IS_INPUT.has(stem) && !inputAdded[stem];
-    const liveOn = !!engine.live[stem], olOn = engine.onlinePlaying(stem);
-    k.ext.classList.toggle('on', liveOn || olOn);
-    k.ext.classList.toggle('open', stem === activeExtStem);
-    k.ext.title = (olOn ? 'Online audio: ' + (onlineSettings[stem].title || onlineSettings[stem].url) + (liveOn ? ' + ' : '') : '')
-                + (liveOn ? 'External input on: ' + (liveSettings[stem].label || 'default input') + ', channels ' + (2 * liveSettings[stem].pair - 1) + '-' + (2 * liveSettings[stem].pair)
-                          : olOn ? '' : 'External input: sound from a mic, line-in or a link into this stem (off)');
-    const fxOn = fxSt[stem].fx > 0;
-    k.fx.classList.toggle('on', fxOn);
-    k.fx.classList.toggle('open', stem === activeFxStem);
-    k.fx.title = fxOn ? 'Effect: ' + SSEffects.LIST[fxSt[stem].fx].name + ' (open the Effects menu)' : 'Effects: reverb, echo, flanger, filters... with the knob turned by motion (off)';
-    if (k.inst) {
-      const name = synthUi ? synthUi.label(stem) : '';
-      setText(k.inst, name ? name.toUpperCase() : 'INSTRUMENT');
-      k.inst.classList.toggle('on', !!name);
-      k.inst.classList.toggle('open', !!synthUi && synthUi.stem === stem);
-      k.inst.title = name ? 'Instrument: ' + name + ' (open the Instruments menu)' : 'Play a synthesiser on this stem, its sound turned by the stem\'s motion (off)';
-    }
     const armed = selectedStems.has(stem);
     k.sel.setAttribute('opacity', armed ? 1 : 0.12);
     k.arm.classList.toggle('armed', armed);
     k.arm.setAttribute('aria-pressed', armed);
     syncControl(stem);
-    for (const via of ['phone', 'cam', 'spatial']) {
-      const on = ctl[stem] === via;
-      k[via].classList.toggle('on', on);
-      k[via].setAttribute('aria-pressed', on);
-    }
     k.card.classList.toggle('sel', stem === activeSpatialStem);
     const v = volume[stem] === undefined ? 1 : volume[stem];
     k.fill.style.height = (v * 100) + '%';
@@ -737,11 +734,11 @@ spatialBaseEl.addEventListener('input', () => {
 // stem (on -> off, off -> on) and shows that mode's settings in the stem's menu, opening it if it
 // was closed. The menu stays open; its x closes it.
 const MODE_LABEL = { phone: 'PHONE', cam: 'CAMERA', spatial: 'SPATIAL' };
-function openMotion(stem, mode) {
-  panelMode = mode;
-  setControl(stem, ctl[stem] === mode ? null : mode);
-  if (activeSpatialStem !== stem) openSpatialPanel(stem); else refreshSpatialPanel();
-}
+const motionPick = SSStage.motionKit({
+  ctl, spatial, put: (s, p, v) => { sendSpatial(s, p, v); }, control: setControl, arm: (s) => { if (!selectedStems.has(s)) setArmed(s, true); }, fft: fftWeight, preset: presetWeight,
+  beats: (s) => { const src = spatial[s].fftSrc; if (!IS_INPUT.has(ALL_STEMS[src])) { sendSpatial(s, 'beatSrc', src); } engine.beatsOf(); },
+  settings: (s, mode, open) => { panelMode = mode; if (open && activeSpatialStem !== s) openSpatialPanel(s); else if (activeSpatialStem === s) refreshSpatialPanel(); refreshCards(); },
+});
 function openSpatialPanel(stem) {
   activeSpatialStem = (activeSpatialStem === stem) ? null : stem;
   spatialPanel.hidden = activeSpatialStem === null;
@@ -1556,6 +1553,7 @@ function renderSongs() {
   songList.textContent = '';
   if (songs.length === 0) {
     songList.innerHTML = '<div class="empty-songs">No songs yet. Drop a show WAV, a folder of stems, or any song on the box above.</div>';
+    stage.listed();
     renderPresetPanel();
     return;
   }
@@ -1610,7 +1608,9 @@ function renderSongs() {
     remove.title = 'Remove from the list';
     remove.setAttribute('aria-label', 'Remove ' + song.name);
     remove.addEventListener('click', (e) => { e.stopPropagation(); removeSong(i); });
-    row.append(slots, dur);
+    row.append(slots);
+    stage.columns(row, song.name);
+    row.append(dur);
     // Plain songs get a split button, helper songs a drum-parts one, each
     // showing its progress while it runs (stem splitter below).
     if (canSplit(song) || canSplitParts(song) || song.split) {
@@ -1628,6 +1628,7 @@ function renderSongs() {
     bindSongDrag(handle, row, song);
     songList.appendChild(row);
   });
+  stage.listed();
   renderPresetPanel();
 }
 
@@ -2288,6 +2289,7 @@ requestAnimationFrame(tickPosition);
 const ICON_PLAY = '<svg viewBox="0 0 24 24"><path d="M8 5.5v13l10.5-6.5z"/></svg>';
 const ICON_PAUSE = '<svg viewBox="0 0 24 24"><path d="M7 5.5h3.6v13H7zM13.4 5.5H17v13h-3.6z"/></svg>';
 function refreshTransportButtons() {
+  stage.bar();
   const icon = engine.playing ? ICON_PAUSE : ICON_PLAY;
   if (playPauseBtn.dataset.icon !== icon) { playPauseBtn.innerHTML = icon; playPauseBtn.dataset.icon = icon; }
   playPauseBtn.setAttribute('aria-label', engine.playing ? 'Pause' : 'Play');
@@ -2693,7 +2695,7 @@ engine.onInputEnded = (deviceId, stems, separated) => {
 };
 
 async function fillDevices() {
-  const list = await engine.inputDevices().catch(() => []);
+  const list = await listDevices();
   const cur = activeExtStem ? liveSettings[activeExtStem].deviceId : '';
   extDeviceEl.textContent = '';
   const def = document.createElement('option');
@@ -3880,18 +3882,18 @@ const djMix = isPhone ? undefined : (set, { seconds, note, after, join }) => SSD
     renderSongs(); refreshTransportButtons(); refreshCards(); requestRadar();
   },
 });
-// What its suggestions are made from (djmash.js facts), found one song at a time while the DJ is in use, and kept.
+// What its suggestions and the playlist's tempo and key come from (djmash.js facts), found one song at a time, and kept.
 let djFacts = pref('djFacts', {}), djLooking = false;
 const djFactsOf = (name) => { const s = songs.find((x) => x.name === name); return (s && djFacts[djId(s)]) || null; };
 async function djLook() {
-  if (isPhone || djLooking || !(djWin.isOpen || dj.set || (decks.on && engine.playing)) || deckWork || dj.adding || (dj.set && dj.set.phase === 'prepare') || loading || sep.on) return;
+  if (isPhone || djLooking || !engine.ctx || document.hidden && !engine.playing || deckWork || dj.adding || (dj.set && dj.set.phase === 'prepare') || loading || sep.on) return;
   const s = songs.find((x) => !(djId(x) in djFacts));
   if (!s) return;
   djLooking = true;
   let f = null; try { f = await SSDJWeb.facts(s, djDecode); } catch (e) { /* cannot be read: not suggested */ }
   djFacts[djId(s)] = f;
   const ids = Object.keys(djFacts); if (ids.length > 500) delete djFacts[ids[0]];
-  setPref('djFacts', djFacts); djLooking = false; dj.think(true); decks.learned();
+  setPref('djFacts', djFacts); djLooking = false; if (djWin.isOpen || dj.set) dj.think(true); decks.learned(); stage.facts();
 }
 const dj = new SSDJ.DJ({
   mix: djMix,
@@ -3904,7 +3906,7 @@ const dj = new SSDJ.DJ({
   gain: (g) => engine.setDjGain(g),
   key: async () => pref('geminiKey', ''),
   facts: () => ({ of: djFactsOf, done: songs.filter((s) => djId(s) in djFacts).length, total: songs.length }),
-  changed: () => djWin.state(dj.view()),
+  changed: () => { djWin.state(dj.view()); stage.bar(); },
 });
 const djWin = SSDjUI.create({ send: (m) => dj.handle(m), level: (s) => engine.levelOf(s), colours: STEM_COLOR, needKey: () => !pref('geminiKey', ''), setKey: (k) => setPref('geminiKey', k), changed: () => { if (window.railSync) railSync(); } });
 document.body.appendChild(djWin.el);
@@ -3948,7 +3950,7 @@ const deckBusy = async (f) => { deckWork++; try { return await f(); } finally { 
 const decks = new SSDecks.Decks({
   songs: async () => songs.map((s) => ({ name: s.name, title: s.name, duration: s.duration || null, unsplit: canSplit(s) })),
   now: () => ({ song: engine.song ? engine.song.name : null, id: isMix() ? mixId(engine.song) : undefined, mix: isMix(), playing: engine.playing, position: engine.song ? engine.position() : 0 }),
-  facts: (name) => djFactsOf(name),
+  facts: (name) => djFactsOf(name), tempo: (name) => { const x = songs.find((q) => q.name === name); return (x && djKnown[djId(x)]) || null; },
   look: (name) => deckBusy(async () => { let { info } = await deckLook(name); if (!deckWaves.has(info.wave)) { deckInfo.delete(name); ({ info } = await deckLook(name)); } return { info, wave: info.wave }; }),
   // Only what has been on a deck or has played: a song has to be read whole for this.
   raw: (name) => music.has(name) || !!plainSong(name),
@@ -3982,9 +3984,9 @@ const decks = new SSDecks.Decks({
   playSet: (x) => dj.handle({ play: x.play, mashups: x.mashups }),
   // Not before the screen was opened once: it takes a second song's worth of memory.
   read: () => (isPhone ? { on: false } : Object.assign({ on: false }, pref('decks', {}))), write: (x) => setPref('decks', x), fresh: () => pref('decks', null) === null,
-  changed: () => { clearTimeout(deckSoon); deckSoon = setTimeout(() => deckWin.state(decks.view()), 30); },
+  changed: () => { clearTimeout(deckSoon); deckSoon = setTimeout(() => { const v = decks.view(), at = v.lib + '|' + (v.song ? v.song.name : ''); deckWin.state(v); if (at !== deckLib) { deckLib = at; stage.facts(); } stage.bar(); }, 30); },
 });
-let deckSoon = 0;
+let deckSoon = 0, deckLib = '';
 const deckWin = SSDeckUI.create({
   send: (m) => decks.handle(m).catch((e) => toast(e.message, 4000)), wave: async (id) => { const w = deckWaves.get(id); if (!w) throw new Error('gone'); return w; }, library: () => decks.library(),
   songs: () => songs.map((s) => ({ name: s.name, title: s.name, duration: s.duration || null })),
@@ -4006,6 +4008,11 @@ document.addEventListener('keydown', (e) => {
   if (e.target.closest && e.target.closest('input, textarea, select, button, [role="slider"], [role="button"]')) return;
   if (e.code === 'Space' || e.key === ' ') { e.preventDefault(); playPauseBtn.click(); }
 });
+
+/* ---------------- lists instead of long rows of buttons (stageui.js) ---------------- */
+
+for (const [id, label] of [['fftSrcRow', 'Listens to'], ['fftModeRow', 'Follows'], ['beatPatternRow', 'Steps'], ['evAimRow', 'Where to'], ['fxStemRow', 'Stem'], ['fxTypeRow', 'Effect'], ['fxBandRow', 'Band'], ['fxFftSrcRow', 'Listens to'], ['fxFftModeRow', 'Follows'], ['modelRow', 'Model']]) SSStage.asList(document.getElementById(id), label);
+SSStage.tidy(document);
 
 /* ---------------- init ---------------- */
 
@@ -4086,7 +4093,9 @@ if (SSHelper.seen && !isPhone) checkHelper().then(() => { scheduleHelperPoll(); 
     if (sideOpen()) { if (activeSpatialStem) openSpatialPanel(activeSpatialStem); if (activeLedStem) openLedPanel(activeLedStem); if (activeExtStem) openExtPanel(activeExtStem); }
     else openSpatialPanel(lastStem || ALL_STEMS[0]);
   }
+  window.railShow = (id) => { if (full || !visible(id)) toggle(id); };
   function apply() {
+    document.body.classList.toggle('nb-off', !!full);      // these two have a bar of their own
     for (const id of ids) {
       document.getElementById(id).hidden = !visible(id);
       btns[id].classList.toggle('on', visible(id));

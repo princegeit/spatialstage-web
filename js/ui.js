@@ -47,13 +47,15 @@
       for (const el of els) el.style.top = '';
       const row = els.length > 1 && els.every((el) => Math.abs(el.offsetTop - els[0].offsetTop) < 2);
       if (!row) return;
-      for (const el of els) el.style.top = Math.min(GAP, window.innerHeight - el.offsetHeight - GAP) + 'px';
+      const nb = document.getElementById('nowBar'), bar = nb ? nb.offsetHeight : 0;      // what plays (stageui.js) lies above them
+      for (const el of els) el.style.top = Math.min(GAP + bar, window.innerHeight - el.offsetHeight - GAP) + 'px';
       app.classList.add('stick');
     };
     let due = 0;
     const soon = () => { if (!due) due = requestAnimationFrame(() => { due = 0; fit(); }); };
     const sizes = new ResizeObserver(soon);
     for (const el of app.children) sizes.observe(el);
+    if (document.getElementById('nowBar')) sizes.observe(document.getElementById('nowBar'));
     new MutationObserver((list) => { for (const m of list) for (const el of m.addedNodes) if (el.nodeType === 1) sizes.observe(el); soon(); }).observe(app, { childList: true });
     window.addEventListener('resize', soon);
     soon();

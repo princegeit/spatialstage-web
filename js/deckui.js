@@ -63,8 +63,8 @@
   .dk-map { grid-area: map; position: relative; height: 104px; background: #0a0a0c; border-radius: 10px; overflow: hidden; } .dk-map canvas { cursor: pointer; touch-action: pan-y; }
   .dk-deck { min-width: 0; min-height: 0; overflow-y: auto; border: 1px solid var(--line); border-top: 3px solid var(--c); border-radius: 10px; padding: 10px 12px; display: flex; flex-direction: column; gap: 9px; }
   .dk-deck.on { background: color-mix(in srgb, var(--c) 9%, transparent); }
-  .dk-deck h3 { margin: 0; display: flex; align-items: center; gap: 8px; font-size: 0.8rem; color: var(--c); } .dk-deck h3 span { margin-left: auto; font-weight: 500; font-size: 0.72rem; color: #aaa; }
-  .dk-deck .t { color: #fff; font-size: 0.92rem; font-weight: 700; overflow-wrap: anywhere; line-height: 1.3; } .dk-deck .err { color: #fb7; }
+  .dk-deck h3 { margin: 0; display: flex; align-items: center; gap: 8px; font-size: 0.8rem; color: var(--c); } .dk-deck h3 span { margin-left: auto; padding: 3px 9px; border-radius: 6px; font-weight: 700; font-size: 0.74rem; color: #bbb; background: rgba(255,255,255,0.08); font-variant-numeric: tabular-nums; } .dk-deck h3 span:empty { display: none; } .dk-deck h3 span.play { background: var(--c); color: #111; } .dk-deck h3 span.wait { background: none; box-shadow: inset 0 0 0 1px var(--c); color: var(--c); }
+  .dk-deck .t { color: #fff; font-size: 1.05rem; font-weight: 700; overflow-wrap: anywhere; line-height: 1.3; } .dk-deck .err { color: #fb7; }
   .dk-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; } .dk-row label { color: #aaa; font-size: 0.75rem; display: flex; align-items: center; gap: 7px; min-height: 28px; } .dk-row > span { color: #aaa; font-size: 0.75rem; }
   .dk-row input[type=range] { flex: 1; min-width: 80px; accent-color: var(--c); } .dk-row output { min-width: 3em; text-align: right; font-variant-numeric: tabular-nums; }
   .dk-chip { height: 30px; padding: 0 10px; border-radius: 15px; border: 1px solid rgba(255,255,255,0.2); background: none; color: #aaa; font-size: 0.74rem; } .dk-chip[aria-pressed=true] { background: var(--c); border-color: var(--c); color: #111; font-weight: 700; }
@@ -205,12 +205,12 @@
     _paint() {
       const v = this.view, now = this._now(); if (!v) return;
       this.onSw.setAttribute('aria-checked', String(v.on)); this.autoSw.setAttribute('aria-checked', String(v.auto)); this.autoSw.disabled = !v.on; this.saveBtn.disabled = !v.canSave;
-      set(this.titleEl, now.title || 'No song'); set(this.bpmEl, v.beat ? (60 / v.beat.P).toFixed(1) + ' BPM' : '–'); set(this.keyEl, v.key ? `Key ${v.camelot || ''} (${v.key})` : '');
+      set(this.titleEl, now.title || 'No song'); const f = (this.lib && this.lib[now.name]) || {}, bpm = v.beat ? 60 / v.beat.P : f.bpm, key0 = v.key || f.key; set(this.bpmEl, !bpm ? '' : (!v.beat && f.loose ? '~' + Math.round(bpm) : bpm.toFixed(1)) + ' BPM'); set(this.keyEl, key0 ? `Key ${v.camelot || f.camelot || ''} (${key0})` : '');
       const say = v.note ? v.note : !v.on ? 'The Decks are off: songs play as they are. Switch them on to mix other songs’ stems in.' : v.replaying ? 'Preparing your remix. It starts by itself in a moment.' : v.why || (v.state === 'look' ? 'Looking at this song: its beat, key and waveform…' : !v.song ? 'Pick a song from the playlist and press play.' : '');
       set(this.sayEl, say); this.sayEl.hidden = !say;
       this.dk.forEach((d, k) => {
         const x = v.decks[k], there = !!x.name, ready = x.state === 'ready';
-        d.el.classList.toggle('on', x.heard); set(d.state, x.state === 'work' ? 'Preparing…' : x.busyWith ? 'Next: preparing…' : x.heard ? 'Playing' : ready ? 'Waiting' : '');
+        d.el.classList.toggle('on', x.heard); d.st = x.state === 'work' ? 'work' : x.heard ? 'play' : ready ? 'wait' : ''; d.state.className = d.st; this._when(d, x);
         set(d.title, there ? x.title : 'Nothing here'); set(d.why, there ? x.why : !x.error ? 'Drag any song here, or press 1 / 2 beside it.' : ''); d.why.hidden = !d.why.textContent; set(d.err, x.error || ''); d.err.hidden = !x.error; set(d.say, x.say || ''); d.say.hidden = !x.say;
         const lit = this._lit(k), whole = lit.length === ALL; set(d.lbl, there ? 'What plays of it' : lit.length ? 'A song put here brings' : 'Choose what a song brings here, or leave it: what fits best, or all of an unsplit song'); d.all.setAttribute('aria-pressed', String(whole));
         d.work.hidden = !there || (x.state === 'work' && !x.stems.length); for (const s of STEMS) { const c = d.chips[s], no = x.raw && !SPLITS.includes(s); c.setAttribute('aria-pressed', String(!whole && lit.includes(s))); c.disabled = no; c.title = no ? 'Only from a song that was split' : x.raw && s === 'other' ? 'Everything but the voice, drums and bass' : ''; }
@@ -220,8 +220,15 @@
         if (sig !== d.sig) { d.sig = sig; d.fits.textContent = ''; for (const m of fits) { const b = button('', m.title, () => this.page.send({ deck: k, from: m.name, stems: m.stems })); b.carried = { name: m.name, title: m.title, stems: m.stems }; b.append(h('small', '', m.stems.map((s) => NAME[s]).join(' + ') + (m.why ? ' · ' + m.why : ''))); d.fits.append(b); } }
       });
       const key = v.lib + '|' + (v.song && v.song.name);
-      if (key !== this.libOf) { this.libOf = key; clearTimeout(this.libSoon); this.libSoon = setTimeout(() => this.page.library().then((l) => { this.lib = l || {}; this._library(); }, () => {}), 150); }
+      if (key !== this.libOf) { this.libOf = key; clearTimeout(this.libSoon); this.libSoon = setTimeout(() => this.page.library().then((l) => { this.lib = l || {}; this._paint(); }, () => {}), 150); }
       this._library();
+    }
+
+    // What a deck does now, with the bars until it comes in or goes out.
+    _when(d, x, b) {
+      let t = d.st === 'work' ? 'Preparing…' : d.st === 'play' ? 'Playing' : d.st === 'wait' ? 'Waiting' : '';
+      if (b !== undefined) d.bar = b; if (d.bar >= 0 && (d.st === 'play' || d.st === 'wait')) { const i = x.cells.indexOf(d.st === 'play' ? '0' : '1', Math.floor(d.bar) + (d.st === 'play' ? 1 : 0)), n = i < 0 ? 0 : Math.ceil(i - d.bar), w = n === 1 ? '1 bar' : n + ' bars'; if (n > 0) t += d.st === 'play' ? `, ${w} more` : `, in ${w}`; }
+      set(d.state, t + (x.busyWith ? ' · next one is being prepared' : ''));
     }
 
     _library(force) {
@@ -245,7 +252,7 @@
         if (i.how) fit.title = i.how; const key = h('span', i.near && !on ? 'near' : '', i.camelot || ''); if (i.key) key.title = i.key + (i.near && !on ? ': goes with the key of the song that plays' : '');
         for (const k of [0, 1]) { const b = button(v.decks[k].name === s.name ? 'in' : '', String(k + 1), () => this.page.send({ deck: k, from: s.name }), `Put stems of this song on Stem ${k + 1}`); b.setAttribute('aria-label', `${s.title} to Stem ${k + 1}`); b.style.setProperty('--c', this.page.colours[k]); send.append(b); }
         row.carried = { name: s.name, title: s.title };
-        row.append(n, h('span', '', i.bpm ? String(Math.round(i.bpm)) : ''), key, fit, h('span', 'len', s.duration ? clock(s.duration) : ''), send); box.append(row);
+        row.append(n, h('span', '', i.bpm ? (i.loose ? '~' : '') + Math.round(i.bpm) : ''), key, fit, h('span', 'len', s.duration ? clock(s.duration) : ''), send); box.append(row);
       }
       if (!list.length) box.append(h('p', 'dk-empty', songs.length ? 'No song by that name.' : 'No songs yet.'));
       this.listEl.append(box);
@@ -318,6 +325,7 @@
       if (this.playing !== !!now.playing) { this.playing = !!now.playing; this.playBtn.innerHTML = svg(now.playing ? 'pause' : 'play'); this.playBtn.title = now.playing ? 'Pause' : 'Play'; this.playBtn.setAttribute('aria-label', this.playBtn.title); }
       const beat = mine && v.beat, bar = beat ? 4 * beat.P : 0, b = beat ? barOf(beat, at) : 0;
       set(this.timeEl, `${clock(at)} / ${clock(len)}${beat && b >= 0 ? `   bar ${Math.floor(b) + 1}.${Math.floor((b % 1) * 4) + 1}` : ''}`);
+      if (this.view) this.dk.forEach((d, k) => this._when(d, this.view.decks[k], beat ? b : -1));
       const [g, W, H] = this._size(this.cv), px = ZOOMS[this.zoom], head = Math.round(W * 0.35), t0 = at - head / px, t1 = t0 + W / px, x = (t) => (t - t0) * px;
       g.fillStyle = '#0a0a0c'; g.fillRect(0, 0, W, H);
       const lanes = this._lanes(H), ids = [mine ? v.wave : null, ...v.decks.map((d) => (mine ? d.wave : null))];

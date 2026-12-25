@@ -75,11 +75,11 @@
     async library() {
       const a = this.song && this.host.facts(this.song.name) || (this.info && this.info.facts), out = {};
       for (const s of await this.host.songs()) {
-        const f = this.host.facts(s.name); if (!f) { out[s.name] = null; continue; }
+        const f = this.host.facts(s.name), rough = !(f && (f.steady || f.in || f.out)) && this.host.tempo ? await this.host.tempo(s.name) : null, loose = rough && rough.bpm && rough.confidence >= 0.4 ? { bpm: Math.round(rough.bpm), loose: true } : null; if (!f) { out[s.name] = loose; continue; }
         const g = f.steady || f.in || f.out, fits = a && a.steady && !s.unsplit && s.name !== this.song.name ? M.STEMS.filter((x) => f.stems[M.STEMS.indexOf(x)] >= 0.2 && SC.over(a, f, [x])) : [];
         const d = this.song && s.name !== this.song.name && this.deep[s.name], best = d && Object.values(d).sort((p, q) => q.score - p.score)[0];
         const o = best ? best.score : fits.length ? Math.max(...fits.map((x) => SC.over(a, f, [x]).score)) : null;
-        out[s.name] = { bpm: g ? Math.round(600 / g.P) / 10 : null, key: keyName(f.key), camelot: T.camelot(f.key), how: best ? [`${best.stems.join(', ')}: ${tempoWord(best.change)}`, ...tuneWord(best.tune), ...partWords(best.parts)].join(', ') : '', near: !!(a && f.key && SC.keys(a.key, f.key) !== null && SC.keys(a.key, f.key) < 2), fit: o === null ? null : Math.round(clamp(o, 0, 1) * 100) / 100, stems: fits };
+        out[s.name] = { bpm: g ? Math.round(600 / g.P) / 10 : loose ? loose.bpm : null, loose: !g && !!loose, key: keyName(f.key), camelot: T.camelot(f.key), how: best ? [`${best.stems.join(', ')}: ${tempoWord(best.change)}`, ...tuneWord(best.tune), ...partWords(best.parts)].join(', ') : '', near: !!(a && f.key && SC.keys(a.key, f.key) !== null && SC.keys(a.key, f.key) < 2), fit: o === null ? null : Math.round(clamp(o, 0, 1) * 100) / 100, stems: fits };
       }
       return out;
     }
