@@ -80,6 +80,8 @@
   .sl-head .n { flex: 1; text-align: left; } .sl-head .b, .song-item .sl-b { width: 38px; } .sl-head .k, .song-item .sl-k { width: 34px; } .sl-head .t { width: 40px; } .sl-head .end { width: var(--sl-end, 0px); flex: none; }
   #songList .song-item { flex: none; min-height: 40px; padding: 5px 10px; box-sizing: border-box; border-radius: 6px; } #songList .song-item[hidden] { display: none; } #songList .song-name { flex: 1; font-size: 0.86rem; color: #e8e8ea; } #songList .song-item.playing { font-weight: inherit; } #songList .song-item.playing .song-name { font-weight: 700; color: #0f8; }
   .song-item .sl-b, .song-item .sl-k { flex: none; text-align: right; font-size: 0.78rem; font-variant-numeric: tabular-nums; color: #c4c4c8; } .song-item .sl-k.near { color: #0f8; } #songList .song-duration { width: 40px; min-width: 40px; margin: 0; text-align: right; font-size: 0.78rem; color: #a0a0a6; }
+  #songList { scrollbar-width: thin; scrollbar-color: rgba(255,255,255,0.25) transparent; }
+  @media (hover: hover) { #songList .song-split { opacity: 0; margin-left: -30px; } #songList .song-item:hover .song-split, #songList .song-split:focus-visible { opacity: 1; margin-left: 0; } }
   #songList.sorted .song-handle { visibility: hidden; pointer-events: none; } .sl-none { padding: 14px 10px; color: #96969c; font-size: 0.8rem; } .sl-none[hidden] { display: none; }
   #songCol { container-type: inline-size; } @container (max-width: 400px) { #songList .stem-slots { display: none; } .song-item .sl-b, .sl-head .b { width: 32px; } #songList .song-item { gap: 6px; padding: 5px 6px; } .sl-head { gap: 6px; padding: 0 6px 4px; } }
   details.ss-more { margin-top: 6px; } details.ss-more > summary { cursor: pointer; font-size: 0.76rem; color: #b0b0b6; padding: 6px 0; } details.ss-more > summary:hover { color: #fff; }
@@ -157,12 +159,12 @@
   /* ---- what a stem plays, as one choice ---- */
   // p: isInput(s), device(s): the value of the sound input it is on, or '', devices(s) [{ value, label }], setDevice(s, value or ''),
   // link(s) { title, ready, playing } or null, playLink(s, on), instrument(s): its number, setInstrument(s, id), instruments [{ id, name }],
-  // deck(s): a deck plays there, settings(s): the menu with channels and link, find() or null: ask for the sound inputs
+  // fed(s): what a song's stem gets in place of the song, or '', deck(s): a deck plays there, settings(s): the menu with channels and link, find() or null: ask for the sound inputs
   function inputKit(p) {
     return {
       list(s) {
         const dev = p.devices(s).map((d) => ({ value: 'dev:' + d.value, label: d.label, group: p.isInput(s) ? 'Sound inputs' : 'Mix in a sound input' })), more = p.find && p.find.wanted() ? [{ value: 'find', label: p.find.label(), group: p.isInput(s) ? 'Sound inputs' : 'Mix in a sound input' }] : [];
-        if (!p.isInput(s)) return [{ value: 'none', label: 'The song' }, ...dev, ...more];
+        if (!p.isInput(s)) return [{ value: 'none', label: (p.fed && p.fed(s)) || 'The song' }, ...dev, ...more];
         const l = p.link(s) || {};
         return [{ value: 'none', label: 'Nothing' }, { value: 'deck', label: 'The Decks', hidden: true }, { value: 'link', label: l.ready ? 'Link: ' + (l.title || 'online audio') : 'A link (YouTube…)' }, ...p.instruments.filter((x) => x.id).map((x) => ({ value: 'inst:' + x.id, label: x.name, group: 'Play an instrument' })), ...dev, ...more];
       },
@@ -241,7 +243,7 @@
       const n = host.now(), v = host.decks(), f = lib[n.name] || {}, live = v && v.song && v.song.name === n.name && v.beat && !v.beat.at ? 60 / v.beat.P : null, t = live || f.bpm, w = host.dj();
       set(title, n.title || (n.sep ? 'Live separate' : 'No song loaded')); tip(title, n.title || ''); set(bpm, n.title && t ? (!live && f.loose ? '~' : '') + round(t) + ' BPM' : ''); bpm.hidden = !bpm.textContent;
       const c = f.camelot || (live && v.camelot) || '', kn = f.key || (live && v.key) || ''; set(key, n.title && c ? 'Key ' + c + (kn ? ' (' + kn + ')' : '') : ''); key.hidden = !key.textContent;
-      const next = w && w.next ? 'next: ' + w.next.title : ''; set(more, n.loading !== null && n.loading !== undefined ? 'loading ' + Math.round(n.loading * 100) + '%' : !n.title ? 'pick one from Songs' : [n.playing ? '' : 'paused', w && w.mixing ? 'mixing' : '', next].filter(Boolean).join(' · '));
+      const next = w && w.next ? 'next: ' + w.next.title : ''; set(more, n.loading !== null && n.loading !== undefined ? 'loading ' + Math.round(n.loading * 100) + '%' : !n.title ? (n.sep ? 'takes the sound that comes in apart' : 'pick one from Songs') : [n.playing ? '' : 'paused', w && w.mixing ? 'mixing' : '', next].filter(Boolean).join(' · '));
       let shown = 0;
       for (const s of host.stems) {
         const x = host.absent(s) && !(host.isInput(s)) ? null : heard(s), on = x && x.kind !== 'none'; let k = chips[s]; if (!on) { if (k) k.b.hidden = true; continue; } shown++;
@@ -271,7 +273,7 @@
       cls(listEl, 'sorted', sort.by !== 'mine' || !!q); none.hidden = !rows.length || !!shown;
       for (const by in cols) { cols[by].setAttribute('aria-pressed', String(sort.by === by)); set(cols[by], cols[by].dataset.t + (sort.by === by ? (sort.down ? ' ↓' : ' ↑') : '')); }
     }
-    function listed() { const on = host.songs().length > 0; head.style.display = find.style.display = on ? '' : 'none'; const r = listEl.querySelector('.song-item'), d = r && r.querySelector('.song-duration'); if (d && r.offsetWidth) { const e = r.getBoundingClientRect().right - d.getBoundingClientRect().right - 11 - 8; head.style.setProperty('--sl-end', Math.max(0, e) + 'px'); head.lastChild.style.marginLeft = Math.min(0, e) + 'px'; } order(); factsSoon(); }
+    function listed() { const on = host.songs().length > 0; head.style.display = find.style.display = on ? '' : 'none'; const r = listEl.querySelector('.song-item'), d = r && r.querySelector('.song-duration'); if (d && r.offsetWidth) { const e = head.getBoundingClientRect().right - parseFloat(getComputedStyle(head).paddingRight) - d.getBoundingClientRect().right - parseFloat(getComputedStyle(head).columnGap); head.style.setProperty('--sl-end', Math.max(0, e) + 'px'); head.lastChild.style.marginLeft = Math.min(0, e) + 'px'; } order(); factsSoon(); }
     let factsDue = 0; const factsSoon = () => { clearTimeout(factsDue); factsDue = setTimeout(facts_, 250); };
     async function facts_() { const n = ++asked; try { const x = await host.library(); if (n !== asked) return; lib = x || {}; } catch (e) { return; } for (const r of listEl.querySelectorAll('.song-item')) fill(r); if (sort.by === 'bpm' || sort.by === 'key') order(); bar(); }
     return { foot, bind, cards: soon, bar: soon, levels, columns, listed, facts: factsSoon, heard, el, get lib() { return lib; } };

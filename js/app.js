@@ -137,6 +137,7 @@ function refreshStatus() {
 let deviceList = [];         // the sound inputs the browser named last
 async function listDevices() { const l = await engine.inputDevices().catch(() => null); if (l) { deviceList = l.filter((d) => d.deviceId && d.deviceId !== 'default'); stage.cards(); } return l || []; }
 const inputPick = SSStage.inputKit({
+  fed: (s) => (sep.on && !engine.playing && SEP_STEMS.includes(s) ? 'Live separate' : ''),
   isInput: (s) => IS_INPUT.has(s), deck: (s) => { const v = decks.view().decks[INPUT_STEMS.indexOf(s)]; return !!(v && v.heard); },
   device: (s) => (liveSettings[s].pair ? liveSettings[s].deviceId : null),
   devices: (s) => {
