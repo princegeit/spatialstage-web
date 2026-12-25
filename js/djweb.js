@@ -178,5 +178,5 @@
       cancel() { off = true; if (engine.song && (engine.song === song || (waiting() && parts[0] && engine.next && engine.next.song === parts[0].song))) engine.queueSong(null); },
     };
   }
-  window.SSDJWeb = { mix, facts };
+  window.SSDJWeb = { mix, facts, work, source };
 })();

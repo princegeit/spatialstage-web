@@ -99,6 +99,6 @@
   }
 
   const api = { Chroma, keyOf, SIZE };
-  if (typeof window !== 'undefined') window.SSKeys = api;
+  if (typeof self !== 'undefined') self.SSKeys = api;      // the page, or the worker djmash.js
   if (typeof module !== 'undefined') module.exports = api;
 })();

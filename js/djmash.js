@@ -7,13 +7,20 @@
 //      -> { audio: { vocals: [L, R] }, end, shift, bpm }     throws, in words for the user, if they do not fit
 //   (src and m: a song as djmix reads it and what its measure() found; end: when the guest's groove is over, or null)
 //
+// For the Decks (decks.js), where stems of other songs play along with a song that stays as it is:
+//   look(src, m)   -> { info, wave }: all there is to know of a song in one pass. info (JSON): facts, m, rms, key, frames,
+//                     rate, beat { P, edge }, n bars, loud [stem][bar]. wave: WAVE_RATE x 3 bytes a second (low, mid, high)
+//   place(base, guest, stems, { avoid, from })   -> { move, cells }: infos in; the bar of the base the guest's first bar goes
+//                     on, and the bars it is heard in ('0110..', one character a bar)
+//   layer({ base, guest: { src, info }, stems, move })   -> { audio: [L, R], shift, change }: as long as the base
+//
 // Drums are played faster or slower like a record. Everything else is stretched without touching its pitch, by
 // overlapping short pieces where the wave fits best (WSOLA), and moved by at most two semitones, to the same key,
 // its relative or a neighbour on the circle of fifths.
 (function () {
   'use strict';
   const worker = typeof window === 'undefined' && typeof importScripts === 'function';
-  if (worker) importScripts('djmix.js');
+  if (worker) importScripts('djmix.js', 'keys.js');
   const node = typeof module !== 'undefined' && module.exports, root = typeof self !== 'undefined' ? self : globalThis;
   const M = node ? require('./djmix.js') : root.SSDJMix, K = node ? require('./keys.js') : root.SSKeys;
   const MAX_STRETCH = 0.12, STEADY_S = 0.03;
@@ -148,13 +155,99 @@
     return Object.assign({}, m, { bOut: Object.assign({}, m.bOut, { edge }), drumsOut: edge, dur: Math.min(m.dur, edge + 1) });
   }
 
-  const api = { MAX_STRETCH, facts, Ear, mash, fit, shorten, steady, shiftFor, stretch, resample };
+  /* ---- for the Decks ---- */
+
+  const WAVE_RATE = 150, PHRASE = 8;
+  function waveOf(read, frames, rate) {
+    const out = new Uint8Array(Math.ceil(frames / rate * WAVE_RATE) * 3), step = rate / WAVE_RATE, N = 1 << 16, k1 = 1 - Math.exp(-2 * Math.PI * 180 / rate), k2 = 1 - Math.exp(-2 * Math.PI * 2200 / rate);
+    let a = 0, b = 0;
+    const push = (x, from, n) => {
+      for (let i = 0; i < n; i++) {
+        a += k1 * (x[i] - a); b += k2 * (x[i] - b);
+        const j = 3 * Math.floor((from + i) / step), lo = Math.abs(a) * 255, mi = Math.abs(b - a) * 255, hi = Math.abs(x[i] - b) * 255;
+        if (lo > out[j]) out[j] = Math.min(255, lo); if (mi > out[j + 1]) out[j + 1] = Math.min(255, mi); if (hi > out[j + 2]) out[j + 2] = Math.min(255, hi);
+      }
+    };
+    if (read) { const x = new Float32Array(N); for (let at = 0; at < frames; at += N) { const n = Math.min(N, frames - at); read(at, n, x); push(x, at, n); } }
+    return { out, push };
+  }
+
+  function look(src, m) {
+    const N = 1 << 15, { rate, frames } = src, B = steady(m), bar = B ? 4 * B.P * rate : 0, n = B ? Math.max(0, Math.floor((frames - B.edge * rate) / bar)) : 0;
+    const loud = M.STEMS.map(() => new Float64Array(n)), ear = new Ear(rate), w = waveOf(null, frames, rate), mix = new Float32Array(N), x = new Float32Array(N);
+    for (let at = 0, c = 0; at < frames; at += N, c++) {
+      const len = Math.min(N, frames - at); mix.fill(0);
+      for (let ch = 0; ch < 12; ch++) {
+        src.read(ch, at, len, x);
+        for (let i = 0; i < len; i++) mix[i] += x[i] / 2;
+        if (n) for (let i = 0; i < len; i += 4) { const b = Math.floor((at + i - B.edge * rate) / bar); if (b >= 0 && b < n) loud[ch >> 1][b] += x[i] * x[i]; }
+      }
+      w.push(mix, at, len);
+      if (c % 5 === 0) ear.push(src, at, len);
+    }
+    const e = ear.done(), f = facts(m, e);
+    return { wave: w.out, info: { facts: f, m, rms: e.rms, key: e.key, frames, rate, beat: B && { P: B.P, edge: B.edge }, n, loud: loud.map((l) => [...l].map((v) => Math.round(Math.sqrt(v * 2 / (bar || 1)) * 1e4) / 1e4)) } };
+  }
+
+  // Which bars have something to hear, of what these stems do at their loudest.
+  function heard(info, stems) {
+    const l = new Float32Array(info.n); for (const s of stems) { const q = info.loud[M.STEMS.indexOf(s)]; for (let i = 0; i < l.length; i++) l[i] += q[i] * q[i]; }
+    const top = [...l].sort((a, b) => b - a)[Math.floor(l.length * 0.05)] || 0;
+    return Array.from(l, (v) => (top > 1e-7 && v > top * 0.06 ? 1 : 0));
+  }
+  function place(base, guest, stems, { avoid = '', from = 0 } = {}) {
+    const { f } = fit(base.beat, guest.beat), n = base.n, drums = heard(base, ['drums']), voice = heard(base, ['vocals']), own = base.facts.stems[0] >= 0.12, sings = stems.includes('vocals');
+    // A bar of the base takes f bars of the guest.
+    const g = heard(guest, stems), G = Array.from({ length: Math.floor(guest.n / f) }, (_, b) => { let v = 0, c = 0; for (let i = Math.floor(b * f); i < Math.max(Math.floor(b * f) + 1, Math.floor((b + 1) * f)); i++) { v += g[i] || 0; c++; } return v / c >= 0.5 ? 1 : 0; });
+    const worth = (b) => (b < Math.max(PHRASE, from) || b >= n - PHRASE ? 0 : (drums[b] ? 1 : 0.2) * (sings && own && voice[b] ? 0.25 : 1) * (avoid[b] === '1' ? 0.3 : 1));
+    let best = { score: -1, move: 0 };
+    for (let move = -Math.floor(G.length / PHRASE) * PHRASE; move < n; move += PHRASE) {
+      let score = 0; for (let b = Math.max(0, move); b < Math.min(n, move + G.length); b++) if (G[b - move]) score += worth(b);
+      score -= Math.abs(move) * 0.01; if (score > best.score) best = { score, move };
+    }
+    // Eight bars at a time, never on without a rest for more than 32.
+    const cells = new Array(n).fill('0'), parts = []; let run = 0;
+    for (let p = 0; p < n; p += PHRASE) {
+      let there = 0, good = 0; const end = Math.min(n, p + PHRASE); for (let b = p; b < end; b++) { const x = G[b - best.move] || 0; there += x; good += x * worth(b); }
+      parts.push({ p, end, good });
+      if (there >= 3 && good >= 0.45 * there && run < 4) { run++; cells.fill('1', p, end); } else run = 0;
+    }
+    if (!cells.includes('1')) for (const x of parts.filter((q) => q.good > 0).sort((a, b) => b.good - a.good).slice(0, 2)) cells.fill('1', x.p, x.end);
+    return { move: best.move, cells: cells.join('') };
+  }
+
+  function layer({ base, guest, stems, move }) {
+    const B = base.beat, G = guest.info.beat, { r } = fit(B, G), src = guest.src, idx = stems.map((s) => M.STEMS.indexOf(s)).filter((i) => i >= 0);
+    const all = Math.max(...guest.info.facts.stems) || 1; if (!idx.some((s) => guest.info.facts.stems[s] >= 0.04 * all)) throw new Error('there is no ' + stems.join(' or ') + ' to take from that song');
+    const frames = base.frames, L = new Float32Array(frames), R = new Float32Array(frames), zero = B.edge + move * 4 * B.P, shift = idx.some((s) => s !== 1) ? shiftFor(base.key, guest.info.key) : 0;
+    // Drums like a record, the rest without touching its pitch; those of one kind in one go.
+    for (const kind of [idx.filter((s) => s === 1), idx.filter((s) => s !== 1)]) {
+      if (!kind.length) continue;
+      const q = kind[0] === 1 ? r : Math.pow(2, shift / 12), k = q * src.rate / base.rate, x = new Float32Array(src.frames);
+      const X = [0, 1].map((c) => { const a = new Float32Array(src.frames); for (const s of kind) { src.read(2 * s + c, 0, src.frames, x); for (let i = 0; i < a.length; i++) a[i] += x[i]; } return resample(a, k); });
+      const y = stretch(X, (G.edge - zero * r) * src.rate / k, r / q, frames);
+      for (let i = 0; i < frames; i++) { L[i] += y[0][i]; R[i] += y[1][i]; }
+    }
+    let peak = 0; for (const a of [L, R]) for (let i = 0; i < frames; i++) { const v = Math.abs(a[i]); if (v > peak) peak = v; }
+    const g = Math.min(Math.max(0.5, Math.min(2, base.rms / (guest.info.rms || 1))), 0.98 / (peak || 1)); for (const a of [L, R]) for (let i = 0; i < frames; i++) a[i] *= g;
+    return { audio: [L, R], shift, change: r - 1 };
+  }
+  const waveOfPair = ([L, R], rate) => waveOf((at, n, x) => { for (let i = 0; i < n; i++) x[i] = (L[at + i] + R[at + i]) / 2; }, L.length, rate).out;
+
+  const api = { WAVE_RATE, PHRASE, look, place, layer, waveOfPair, MAX_STRETCH, facts, Ear, mash, fit, shorten, steady, shiftFor, stretch, resample };
   if (node) module.exports = api;
   else if (!worker) root.SSDJMash = api;
   else root.onmessage = ({ data: d }) => {
     if (d.op === 'measure') {                      // from the drums' two ends
       const read = (ch, from, n, out) => { const late = from >= d.end && d.end > 0, x = (late ? d.tail : d.head)[ch - 2], a = from - (late ? d.end : 0); for (let i = 0; i < n; i++) out[i] = x[a + i] || 0; };
       root.postMessage({ ok: M.measure({ rate: d.rate, frames: d.frames, read }, {}) });
+    } else if (d.op === 'look' || d.op === 'layer') {        // a whole song's stems: st[i] = [L, R] or null
+      try {
+        const { st, rate, frames } = d.src, src = { rate, frames, read(ch, from, n, out) { out.fill(0, 0, n); const s = st[ch >> 1]; if (!s) return; const x = s[ch & 1], a = Math.max(0, from), b = Math.min(x.length, from + n); if (b > a) out.set(x.subarray(a, b), a - from); } };
+        if (d.op === 'look') { const r = look(src, M.measure(src, {})); const back = d.keep ? st : null; root.postMessage({ ok: Object.assign(r, { st: back }) }, [...new Set([r.wave.buffer, ...(back || []).filter(Boolean).flat().map((a) => a.buffer)])]); return; }
+        const p = d.move === undefined ? place(d.base, d.info, d.stems, { avoid: d.avoid, from: d.from }) : { move: d.move, cells: null }, r = layer({ base: d.base, guest: { src, info: d.info }, stems: d.stems, move: p.move }), wave = waveOfPair(r.audio, d.base.rate);
+        root.postMessage({ ok: Object.assign(p, r, { wave }) }, [r.audio[0].buffer, r.audio[1].buffer, wave.buffer]);
+      } catch (e) { root.postMessage({ no: e.message }); }
     } else if (d.op === 'mash') {
       try {
         const { st, rate, frames, m, rms, key } = d.guest;

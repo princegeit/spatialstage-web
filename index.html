@@ -427,7 +427,7 @@
   #app > #centerCol { flex-grow: 1.1; }
   #app > #sideCol { flex: 0 0 340px; background: #181818; }
   #app.stick > .panel { position: sticky; }
-  #app.has-side > .panel:not(#sideCol):not(#performCol) { min-width: 220px; }      /* they make room for the settings beside them */
+  #app.has-side > .panel:not(#sideCol):not(#performCol):not(#deckCol) { min-width: 220px; }      /* they make room for the settings beside them */
   @media (max-width: 1250px) { #app > #sideCol { flex-basis: 300px; } }
   #app > .panel > * { flex: none; }
   .panel-title { padding-right: 30px; }
@@ -494,7 +494,7 @@
 
   @media (max-width: 899px) {
     /* A phone shows one window at a time; the rail picks which. */
-    #app > .panel, #app.has-side > .panel:not(#sideCol):not(#performCol) { min-width: 0; }
+    #app > .panel, #app.has-side > .panel:not(#sideCol):not(#performCol):not(#deckCol) { min-width: 0; }
     .pn-hide { display: none; }
     /* The Spatial / LED settings take the whole screen beside the rail and
        scroll inside it, with the title (and its close button) pinned on top;
@@ -1241,6 +1241,8 @@
 <script src="js/dj.js"></script>
 <script src="js/djweb.js"></script>
 <script src="js/djui.js"></script>
+<script src="js/decks.js"></script>
+<script src="js/deckui.js"></script>
 <script src="js/app.js"></script>
 </body>
 </html>

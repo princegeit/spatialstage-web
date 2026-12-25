@@ -2774,9 +2774,8 @@ $('extRemoveBtn').addEventListener('click', async () => {
 });
 function refreshAddStem() { addStemBtn.hidden = !INPUT_STEMS.some((s) => !inputAdded[s]); }
 // The next input stem, put in the window; '' when all are.
-function addInputStem() {
-  const stem = INPUT_STEMS.find((s) => !inputAdded[s]);
-  if (!stem) return '';
+function addInputStem(stem = INPUT_STEMS.find((s) => !inputAdded[s])) {
+  if (!stem || inputAdded[stem]) return '';
   inputAdded[stem] = true; showOutput();
   if (!liveSettings[stem].pair) liveSettings[stem].pair = 0;
   saveLive();
@@ -3863,14 +3862,14 @@ const djMix = isPhone ? undefined : (set, { seconds, note, after, join }) => SSD
 let djFacts = pref('djFacts', {}), djLooking = false;
 const djFactsOf = (name) => { const s = songs.find((x) => x.name === name); return (s && djFacts[djId(s)]) || null; };
 async function djLook() {
-  if (isPhone || djLooking || !(djWin.isOpen || dj.set) || dj.adding || (dj.set && dj.set.phase === 'prepare') || loading || sep.on) return;
+  if (isPhone || djLooking || !(djWin.isOpen || dj.set || (decks.on && engine.playing)) || deckWork || dj.adding || (dj.set && dj.set.phase === 'prepare') || loading || sep.on) return;
   const s = songs.find((x) => !(djId(x) in djFacts));
   if (!s) return;
   djLooking = true;
   let f = null; try { f = await SSDJWeb.facts(s, djDecode); } catch (e) { /* cannot be read: not suggested */ }
   djFacts[djId(s)] = f;
   const ids = Object.keys(djFacts); if (ids.length > 500) delete djFacts[ids[0]];
-  setPref('djFacts', djFacts); djLooking = false; dj.think(true);
+  setPref('djFacts', djFacts); djLooking = false; dj.think(true); decks.learned();
 }
 const dj = new SSDJ.DJ({
   mix: djMix,
@@ -3887,6 +3886,65 @@ const dj = new SSDJ.DJ({
 const djWin = SSDjUI.create({ send: (m) => dj.handle(m), level: (s) => engine.levelOf(s), colours: STEM_COLOR, needKey: () => !pref('geminiKey', ''), setKey: (k) => setPref('geminiKey', k), changed: () => { if (window.railSync) railSync(); } });
 document.body.appendChild(djWin.el);
 setInterval(() => { if (djWin.isOpen || dj.set) djLearn(); djLook(); }, 5000);
+
+/* ---------------- the Decks (js/decks.js and js/deckui.js; on the rig the bridge runs decks.js) ---------------- */
+
+// What was found of a song (djmash.js look), and the waveforms the screen asks for. A phone has no memory for a second
+// song: there is no Decks screen there.
+const deckInfo = new Map(), deckWaves = new Map();
+let deckWork = 0, deckIds = 0;
+const deckKeep = (map, k, v, most) => { map.delete(k); map.set(k, v); if (map.size > most) map.delete(map.keys().next().value); return v; };
+// A song's info; with stems: also those of it, as { rate, frames, st }.
+async function deckLook(name, stems) {
+  const song = songs.find((s) => s.name === name); if (!song) throw new Error('it is not in the list');
+  let info = deckInfo.get(name); if (info && !stems) return { info };
+  const d = engine.song && engine.song.name === name && Object.keys(engine.song.buffers).length ? { sampleRate: Object.values(engine.song.buffers)[0].sampleRate, stems: Object.fromEntries(Object.entries(engine.song.buffers).map(([s, b]) => [s, [b.getChannelData(0).slice(), b.getChannelData(1).slice()]])) } : await djDecode(song);
+  if (d.fallback) throw new Error(d.fallback);
+  const src = SSDJWeb.source(d), want = SSDJMix.STEMS.map((s) => !stems || stems.includes(s));
+  // Whole buffers of their own, so they can be handed to the worker and back.
+  let st = src.st.map((s, i) => { if (!s || (info && !want[i])) return null; const own = (a) => (a.byteLength === a.buffer.byteLength ? a : a.slice()), L = own(s.L); let R = own(s.R); if (R.buffer === L.buffer) R = R.slice(); return [L, R]; });
+  if (!info) {
+    const r = await SSDJWeb.work({ op: 'look', keep: !!stems, src: { st, rate: src.rate, frames: src.frames } }, st.filter(Boolean).flat().map((a) => a.buffer));
+    info = deckKeep(deckInfo, name, r.info, 300); info.wave = name + '#' + ++deckIds; deckKeep(deckWaves, info.wave, r.wave, 12); st = r.st;
+    if (!djFacts[djId(song)]) { djFacts[djId(song)] = info.facts; setPref('djFacts', djFacts); }
+  }
+  return { info, src: stems && { rate: src.rate, frames: src.frames, st: st.map((s, i) => (want[i] ? s : null)) } };
+}
+const deckBusy = async (f) => { deckWork++; try { return await f(); } finally { deckWork--; } };
+const decks = new SSDecks.Decks({
+  songs: async () => songs.map((s) => ({ name: s.name, title: s.name, duration: s.duration || null, unsplit: canSplit(s) })),
+  now: () => ({ song: engine.song && !loading ? engine.song.name : null, playing: engine.playing, position: engine.song ? engine.position() : 0 }),
+  facts: (name) => djFactsOf(name),
+  look: (name) => deckBusy(async () => { let { info } = await deckLook(name); if (!deckWaves.has(info.wave)) { deckInfo.delete(name); ({ info } = await deckLook(name)); } return { info, wave: info.wave }; }),
+  render: (k, { base, from, stems, move, avoid, after }) => deckBusy(async () => {
+    const B = (await deckLook(base)).info, g = await deckLook(from, stems), wave = 'deck' + k + '#' + ++deckIds;
+    const r = await SSDJWeb.work({ op: 'layer', src: g.src, info: g.info, base: B, stems, move, avoid, from: after }, g.src.st.filter(Boolean).flat().map((a) => a.buffer));
+    const sound = engine.ctx.createBuffer(2, r.audio[0].length, B.rate); r.audio.forEach((a, c) => sound.copyToChannel(a, c));
+    deckKeep(deckWaves, wave, r.wave, 12);
+    return { move: r.move, cells: r.cells, shift: r.shift, change: r.change, wave, sound };
+  }),
+  arm: (k, sound) => engine.setLayer(INPUT_STEMS[k], sound),
+  level: (k, gain, ms) => engine.setLayerGain(INPUT_STEMS[k], gain, ms),
+  duck: (stems) => engine.duck(stems.flatMap((s) => (s === 'drums' ? ['drums', ...DRUM_PARTS] : [s]))),
+  show: (k) => { addInputStem(INPUT_STEMS[k]); },
+  busy: () => !!loading || (sep.on && !engine.playing) || dj.adding || !!(dj.set && dj.set.phase === 'prepare'),
+  play: (name) => { const i = songs.findIndex((s) => s.name === name); if (i >= 0) loadSongIndex(i, true); },
+  set: () => (dj.set && dj.set.songs.length ? { play: dj.set.songs.map((s) => s.plain || s.title), mashups: dj.set.songs.flatMap((s) => (s.guests || []).map((g) => ({ on: s.plain || s.title, from: g.song.title, stems: g.stems }))) } : null),
+  playSet: (x) => dj.handle({ play: x.play, mashups: x.mashups }),
+  // Not before the screen was opened once: it takes a second song's worth of memory.
+  read: () => (isPhone ? { on: false } : Object.assign({ on: false }, pref('decks', {}))), write: (x) => setPref('decks', x), fresh: () => pref('decks', null) === null,
+  changed: () => { clearTimeout(deckSoon); deckSoon = setTimeout(() => deckWin.state(decks.view()), 30); },
+});
+let deckSoon = 0;
+const deckWin = SSDeckUI.create({
+  send: (m) => decks.handle(m).catch((e) => toast(e.message, 4000)), wave: async (id) => { const w = deckWaves.get(id); if (!w) throw new Error('gone'); return w; }, library: () => decks.library(),
+  songs: () => songs.map((s) => ({ name: s.name, title: s.name, duration: s.duration || null })),
+  now: () => ({ name: engine.song ? engine.song.name : null, title: currentSongName() || '', playing: engine.playing, position: engine.song ? engine.position() : 0, duration: engine.song ? engine.song.duration : 0 }),
+  play: () => playPauseBtn.click(), prev: () => prevBtn.click(), next: () => nextBtn.click(), seek: (t) => engine.seek(t),
+  load: (name) => { const i = songs.findIndex((s) => s.name === name); if (i >= 0) loadSongIndex(i, true); },
+  colours: [STEM_COLOR.input1, STEM_COLOR.input2], changed: () => { if (window.railSync) railSync(); },
+});
+$('app').appendChild(deckWin.el); deckWin.state(decks.view());
 
 /* ---------------- keyboard ---------------- */
 
@@ -3914,6 +3972,7 @@ if (SSHelper.seen && !isPhone) checkHelper().then(() => { scheduleHelperPoll(); 
 // shows one at a time). Identical in the web app and the rig page - PARITY.md.
 (function () {
   const ICON = {
+    decks: '<path d="M2 12h2M6 9v6M9 5v14M12 10v4M15 6.5v11M18 9.5v5M22 12h-2"/>',
     dj: '<path d="M4 5h16v11H10l-4 4v-4H4z"/><path d="M10 13V8.5l5-1v4.5"/><circle cx="8.9" cy="13" r="1.1"/><circle cx="13.9" cy="12" r="1.1"/>',
     perform: '<rect x="4" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.5"/><circle cx="16.8" cy="16.8" r="3.4"/>',
     stemCol: '<path d="M6 4v16M12 4v16M18 4v16"/><circle cx="6" cy="9" r="2"/><circle cx="12" cy="15" r="2"/><circle cx="18" cy="8" r="2"/>',
@@ -3925,26 +3984,26 @@ if (SSHelper.seen && !isPhone) checkHelper().then(() => { scheduleHelperPoll(); 
     effects: '<circle cx="12" cy="13" r="7"/><path d="M12 13l3.5-4M6 20l-1.5 1.5M18 20l1.5 1.5M12 3v2"/>',
     instruments: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M9 12v7M15 12v7M7.5 5v7h3V5M13.5 5v7h3V5"/>',
   };
-  const LABEL = { perform: 'Perform', dj: 'DJ', stemCol: 'Stems', centerCol: 'Control', songCol: 'Songs', sepCol: 'Split', live: 'Live separate', spatial: 'Motion control', effects: 'Effects', instruments: 'Synth' };
+  const LABEL = { perform: 'Perform', decks: 'Decks', dj: 'DJ', stemCol: 'Stems', centerCol: 'Control', songCol: 'Songs', sepCol: 'Split', live: 'Live separate', spatial: 'Motion control', effects: 'Effects', instruments: 'Synth' };
   const ids = ['stemCol', 'centerCol', 'songCol', 'sepCol'].filter((id) => document.getElementById(id));
   const KEY = 'spatialstage.panels';
   const narrow = window.matchMedia('(max-width: 899px)');
   let shown = new Set(['stemCol', 'centerCol', 'songCol']);
   try { const v = JSON.parse(localStorage.getItem(KEY)); if (Array.isArray(v) && v.length) shown = new Set(v); } catch (e) {}
   let pick = 'centerCol';          // the one window a phone shows
-  let performing = false;           // the Perform window has the whole place to itself
+  let full = null;                  // 'perform' or 'decks': that window has the whole place to itself
   let lastStem = null, lastFxStem = null;
   const rail = document.createElement('nav');
   rail.id = 'rail'; rail.setAttribute('aria-label', 'Windows');
   const btns = {};
   // A phone has no helper to separate with (the rig page has this everywhere: there the PC does it).
-  for (const id of ['perform', 'dj', ...ids, ...(isPhone ? [] : ['live']), 'spatial', 'effects', 'instruments']) {
+  for (const id of ['perform', ...(isPhone ? [] : ['decks']), 'dj', ...ids, ...(isPhone ? [] : ['live']), 'spatial', 'effects', 'instruments']) {
     const b = document.createElement('button');
     b.className = 'rail-btn'; b.type = 'button';
-    if (id === 'live') b.id = 'sepBtn'; else if (id === 'perform') b.id = 'performBtn'; else if (id === 'dj') b.id = 'djBtn';
-    b.title = id === 'dj' ? 'DJ: ask in your own words, and it plays a set from your songs' : id === 'perform' ? 'Perform: the whole stage on one screen - scenes and effect pads in time with the beat' : id === 'live' ? 'Live separate: split a browser tab, a sound input or a link into Vocals, Drums, Bass and Other while it plays' : id === 'spatial' ? 'Motion control / LED settings for a stem' : id === 'effects' ? 'Effects: a reverb, echo, filter... per stem, its knob turned by motion' : id === 'instruments' ? 'Instruments: play a synthesiser along with the song, its sound turned by the motion of its stem' : 'Show or hide the ' + LABEL[id] + ' window';
+    if (id === 'live') b.id = 'sepBtn'; else if (id === 'perform') b.id = 'performBtn'; else if (id === 'decks') b.id = 'decksBtn'; else if (id === 'dj') b.id = 'djBtn';
+    b.title = id === 'decks' ? 'Decks: stems of other songs mixed into the song that plays, with waveforms, playlist and saved remixes' : id === 'dj' ? 'DJ: ask in your own words, and it plays a set from your songs' : id === 'perform' ? 'Perform: the whole stage on one screen - scenes and effect pads in time with the beat' : id === 'live' ? 'Live separate: split a browser tab, a sound input or a link into Vocals, Drums, Bass and Other while it plays' : id === 'spatial' ? 'Motion control / LED settings for a stem' : id === 'effects' ? 'Effects: a reverb, echo, filter... per stem, its knob turned by motion' : id === 'instruments' ? 'Instruments: play a synthesiser along with the song, its sound turned by the motion of its stem' : 'Show or hide the ' + LABEL[id] + ' window';
     b.innerHTML = '<svg viewBox="0 0 24 24">' + ICON[id] + '</svg><span>' + LABEL[id] + '</span>';
-    b.addEventListener('click', () => id === 'dj' ? djWin.toggle() : id === 'perform' ? togglePerform() : id === 'live' ? toggleSepPanel() : id === 'spatial' ? toggleSide() : id === 'effects' ? toggleFx() : id === 'instruments' ? openSynthPanel() : toggle(id));
+    b.addEventListener('click', () => id === 'dj' ? djWin.toggle() : id === 'perform' || id === 'decks' ? toggleFull(id) : id === 'live' ? toggleSepPanel() : id === 'spatial' ? toggleSide() : id === 'effects' ? toggleFx() : id === 'instruments' ? openSynthPanel() : toggle(id));
     rail.appendChild(b); btns[id] = b;
   }
   function toggleFx() {
@@ -3959,13 +4018,13 @@ if (SSHelper.seen && !isPhone) checkHelper().then(() => { scheduleHelperPoll(); 
     h.addEventListener('click', () => toggle(id));
     el.appendChild(h);
   }
-  function visible(id) { return !performing && (narrow.matches ? id === pick : shown.has(id)); }
-  function togglePerform() {
-    performing = !performing;
+  function visible(id) { return !full && (narrow.matches ? id === pick : shown.has(id)); }
+  function toggleFull(id) {
+    full = full === id ? null : id;
     apply();
   }
   function toggle(id) {
-    if (performing) { performing = false; if (narrow.matches) pick = id; else shown.add(id); }      // out of Perform, to that window
+    if (full) { full = null; if (narrow.matches) pick = id; else shown.add(id); }      // out of there, to that window
     else if (narrow.matches) pick = id;
     else if (shown.has(id)) shown.delete(id); else shown.add(id);
     try { localStorage.setItem(KEY, JSON.stringify([...shown])); } catch (e) {}
@@ -3981,9 +4040,11 @@ if (SSHelper.seen && !isPhone) checkHelper().then(() => { scheduleHelperPoll(); 
       document.getElementById(id).hidden = !visible(id);
       btns[id].classList.toggle('on', visible(id));
     }
-    $('app').classList.toggle('performing', performing);
-    btns.perform.classList.toggle('on', performing);
-    if (performing) perform.open(); else perform.close();
+    $('app').classList.toggle('performing', full === 'perform');
+    btns.perform.classList.toggle('on', full === 'perform');
+    if (full === 'perform') perform.open(); else perform.close();
+    $('app').classList.toggle('decking', full === 'decks');
+    if (btns.decks) { btns.decks.classList.toggle('on', full === 'decks'); if (full === 'decks') deckWin.open(); else deckWin.close(); }
     railSync();
   }
   window.railSync = function () {
@@ -3993,6 +4054,7 @@ if (SSHelper.seen && !isPhone) checkHelper().then(() => { scheduleHelperPoll(); 
     btns.effects.classList.toggle('on', activeFxStem !== null);
     btns.instruments.classList.toggle('on', synthOpen());
     if (btns.live) btns.live.classList.toggle('on', sepOpen);
+    if (btns.decks) btns.decks.classList.toggle('live', deckWin.busy);
     btns.dj.classList.toggle('on', djWin.isOpen);
     btns.dj.classList.toggle('live', djWin.playing && !djWin.isOpen);
     btns.perform.classList.toggle('live', perform.busy);

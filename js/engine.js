@@ -69,6 +69,7 @@
       this.playing = false;
       this.offset = 0; this.startedAt = 0;
       this.next = null;                    // { song, onSwap, sources, when }: follows without a gap (queueSong)
+      this.layers = {};                    // stem -> a deck's sound along with the song (setLayer)
       this.onEnded = null;
       this.onStateChange = null;
       this.recorder = null;
@@ -849,7 +850,12 @@
       if (this.ctx) for (const s of this.stems) this._applyLevel(s, false);
     }
     _unfade(stem) { if (this.fade) delete this.fade.from[stem]; }
-    _gain(stem) { return this.silent(stem) ? 0 : this.volume[stem]; }
+    _gain(stem) { return this.silent(stem) || (this.ducked && this.ducked.has(stem)) ? 0 : this.volume[stem]; }
+    // Stems of the song that a deck's stems stand in for (js/decks.js); their mute buttons know nothing of it.
+    duck(stems) {
+      const was = this.ducked || new Set(); this.ducked = new Set(stems);
+      if (this.ctx) for (const s of this.stems) if (this.nodes[s] && was.has(s) !== this.ducked.has(s)) this._applyLevel(s, false);
+    }
     _gainNow(stem) {
       const to = this._gain(stem), from = this.fade ? this.fade.from[stem] : undefined;
       return from === undefined ? to : from + (to - from) * Math.min(1, (performance.now() - this.fade.at) / this.fade.ms);
@@ -912,6 +918,7 @@
     unload() {
       this.next = null;
       this.stop();
+      for (const s in this.layers) this.setLayer(s, null);
       this.song = null;
       this._changed();
     }
@@ -1322,6 +1329,27 @@
       this._changed();
     }
 
+    /* The Decks (js/decks.js; the rig's 270+k / 275+k): a sound as long as the song, played on a stem along with it,
+       wherever the song is. A layer belongs to the song it was made for. */
+    setLayer(stem, buffer) {
+      const was = this.layers[stem]; if (!was && !buffer) return;
+      let l = was;
+      if (!l) { l = this.layers[stem] = { buffer: null, song: null, src: null, gain: this.ctx.createGain() }; l.gain.gain.value = 0; l.gain.connect(this.nodes[stem].input); }
+      this._stopLayer(l); l.buffer = buffer; l.song = buffer ? this.song : null;
+      if (buffer && this.playing) this._startLayer(l);
+    }
+    setLayerGain(stem, gain, ms) {
+      const l = this.layers[stem]; if (!l) return;
+      const g = l.gain.gain, t = this.ctx.currentTime; g.cancelScheduledValues(t); g.setTargetAtTime(gain, t, Math.max(0.001, ms / 3000));
+    }
+    _startLayer(l) {
+      if (!l.buffer || l.song !== this.song) return;
+      const t = Math.max(this.startedAt, this.ctx.currentTime + 0.03), at = this.offset + (t - this.startedAt);
+      if (at >= l.buffer.duration) return;
+      l.src = this.ctx.createBufferSource(); l.src.buffer = l.buffer; l.src.connect(l.gain); l.src.start(t, at);
+    }
+    _stopLayer(l) { if (l.src) { try { l.src.stop(); } catch (e) {} l.src.disconnect(); l.src = null; } }
+
     _run(sources, when) {
       this.sources = sources;
       let longest = null;
@@ -1336,6 +1364,7 @@
       }
       this.startedAt = when;
       this.playing = true;
+      for (const s in this.layers) { this._stopLayer(this.layers[s]); this._startLayer(this.layers[s]); }
     }
 
     /* A song that follows the one in the player without a gap (the DJ's mix, js/djweb.js). Songs here are as
@@ -1409,6 +1438,7 @@
 
     _stopSources() {
       this._disarmNext();
+      for (const s in this.layers) this._stopLayer(this.layers[s]);
       if (!this.sources) return;
       for (const s in this.sources) { try { this.sources[s].onended = null; this.sources[s].stop(); } catch (e) {} }
       this.sources = null;
