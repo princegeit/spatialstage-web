@@ -1,37 +1,39 @@
 """
-Takes one or more stems out of a whole song, for a song that is dropped on a deck without having been split
-(webapp/js/decks.js). The networks and the soft masks are those of Live separate (live_separate.py: StemgenRT by
-sweetspotsoundsystem, CC BY-NC-SA 4.0, NON-COMMERCIAL use only), but not in real time: the song is cut into pieces that
-several processor cores work on at once, from its beginning on. Only the networks the wanted stems need are run.
+Stems out of a few seconds of a song, as soon as they are asked for: what a deck of the Decks plays of a song that was
+never split is separated while it plays, a little ahead of what is heard (webapp/js/decklive.js decides which seconds).
+The networks and the soft masks are those of Live separate (live_separate.py: StemgenRT by sweetspotsoundsystem,
+CC BY-NC-SA 4.0, NON-COMMERCIAL use only). Nothing is written to the disk.
 
-    python quick_separate.py song.wav out_folder models_folder vocals,drums [threads]
+    Pieces(models_folder, threads).stems(x, lead, wanted)  ->  {stem: (2, n)}     x: (2, lead + n) at 44.1 kHz; the first
+        `lead` samples only warm the networks up, which have a memory. Several at once run on a processor core each.
 
-song.wav: 16-bit stereo at 44.1 kHz. Before anything else the drums of 16 seconds are written to out_folder/beat.wav,
-from where the low end comes in: its kick says where the beats are, which a bass between them hides in the whole sound
-(djmash.js kicked). Then out_folder/<stem>.wav, each as long as the song from the start and filled as it goes; no stems
-("-"): only the beat. It says how far it is, a line at a time: BEAT <from, seconds>, PROGRESS <seconds done> <seconds in
-all> ..., then DONE; or ERROR <why>.
+    python quick_separate.py models_folder [threads]
+        reads a line of JSON {"id", "bytes", "lead", "stems"} and that many bytes (16-bit stereo) at a time, and answers
+        each, in any order, with a line {"id", "bytes"} and the wanted stems one after another, or {"id", "error"}.
+
+As in the Light mode of Live separate, the bass is what is low in what voice and drums leave over, unless it is wanted alone:
+its own network is the slowest, and all three together do not keep up with the music on an ordinary PC.
 """
+import json
 import os
 import sys
 import threading
-import wave
 from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
 
 os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
 import numpy as np  # noqa: E402
 
 HOP, RATE, MASK_N, STEP = 128, 44100, 1024, 256
-PIECE = 10 * RATE // HOP                 # hops
-BEAT_S = 16
-WARM = 3 * RATE // 2 // HOP                   # a piece begins this much earlier: the networks have a memory
 STEMS = ("vocals", "drums", "bass", "other")
 
 
 def needed(stems):
-    """Other is the sound without the three, so it takes all of them."""
-    return ["vocals", "drums", "bass"] if "other" in stems else [s for s in STEMS[:3] if s in stems]
+    """The networks to run for these stems."""
+    if tuple(stems) == ("bass",):
+        return ["bass"]
+    if "other" in stems:
+        return ["vocals", "drums"]
+    return [s for s in ("vocals", "drums") if s in stems or (s == "drums" and "bass" in stems)]
 
 
 class Net:
@@ -82,9 +84,14 @@ def masked(mix, nets, stems):
     rest = np.abs(M - sum(S.values()))
     size = {k: np.abs(v) for k, v in S.items()}
     total = sum(size.values()) + rest + 1e-12
+    low = np.clip(4.5 - np.arange(M.shape[-1]), 0, 1).astype(np.float32)      # up to about 170 Hz
+    share = dict(size)
+    if "bass" not in share:
+        share["bass"], rest = rest * low, rest * (1 - low)
+    share["other"] = rest
     out = {}
     for s in stems:
-        y = np.fft.irfft((size[s] if s in size else rest) / total * M, MASK_N).astype(np.float32) * win * 0.5
+        y = np.fft.irfft(share[s] / total * M, MASK_N).astype(np.float32) * win * 0.5
         a = np.zeros((2, n + 2 * MASK_N + (-n) % STEP), np.float32)
         for q in range(MASK_N // STEP):                                       # windows that do not overlap, in one go
             part = y[:, q::MASK_N // STEP]
@@ -94,86 +101,68 @@ def masked(mix, nets, stems):
     return out
 
 
-def main(src, out, models, stems, threads):
-    stems = [s for s in STEMS if s in stems]
-    with wave.open(src) as w:
-        if w.getnchannels() != 2 or w.getsampwidth() != 2 or w.getframerate() != RATE:
-            raise ValueError("not a 16-bit stereo song at 44.1 kHz")
-        n = w.getnframes()
-        x = np.frombuffer(w.readframes(n), "<i2").reshape(-1, 2).T.astype(np.float32) / 32768
-    n = x.shape[1]
-    hops = -(-n // HOP)
-    x = np.pad(x, ((0, 0), (0, hops * HOP - n)))
-    names, local = needed(stems), threading.local()
-    Path(out).mkdir(parents=True, exist_ok=True)
+class Pieces:
+    def __init__(self, models, threads):
+        self.models, self.local = str(models), threading.local()
+        self.pool = ThreadPoolExecutor(threads, initializer=self._load)
 
-    def create(s, frames):
-        with wave.open(f"{out}/{s}.wav", "wb") as w:
-            w.setnchannels(2), w.setsampwidth(2), w.setframerate(RATE)
-            w.writeframes(bytes(4 * frames))
-        return open(f"{out}/{s}.wav", "r+b")
+    def _load(self):
+        self.local.nets = {m: Net(f"{self.models}/{m}.onnx") for m in ("vocals", "drums")}
 
-    b0 = low_end(x[:, :n]) // HOP
-    b1 = min(hops, b0 + BEAT_S * RATE // HOP)
-    files = {s: create(s, n) for s in stems}                                  # as long as the song from the start
-    files["beat"] = create("beat", (b1 - b0) * HOP)
+    def submit(self, x, lead, stems):
+        return self.pool.submit(self._run, x, lead, stems)
 
-    def piece(job):
-        a, b, models_, wanted = job
-        if not hasattr(local, "nets"):
-            local.nets = {}
-        for m in models_:
-            if m not in local.nets:
-                local.nets[m] = Net(f"{models}/{m}.onnx")
-        a0, z = max(0, a - WARM), min(hops, b + MASK_N // HOP)                # and a little later, for the windows
-        mix = x[:, a0 * HOP:z * HOP]
-        y = masked(mix, {m: local.nets[m].run(mix) for m in models_}, wanted)
-        return a, b, {s: v[:, (a - a0) * HOP:(b - a0) * HOP] for s, v in y.items()}
+    def stems(self, x, lead, stems):
+        return self.submit(x, lead, stems).result()
 
-    def write(name, at, v):
-        files[name].seek(44 + 4 * at)
-        files[name].write((np.clip(v.T, -1, 1) * 32767).astype("<i2").tobytes())
-        files[name].flush()
-
-    part = -(-(b1 - b0) // threads)                                          # one for each core: this is waited for
-    beat = [(a, min(b1, a + part), ["drums"], ["drums"]) for a in range(b0, b1, part)]
-    rest = [(a, min(hops, a + PIECE), names, stems) for a in range(0, hops, PIECE)] if stems else []
-    with ThreadPoolExecutor(threads) as pool:
-        for i, (a, b, y) in enumerate(pool.map(piece, beat + rest)):          # in order: what is said to be done is
-            if i < len(beat):
-                write("beat", (a - b0) * HOP, y["drums"])
-                if i == len(beat) - 1:
-                    print(f"BEAT {b0 * HOP / RATE:.6f}", flush=True)
-                continue
-            for s, v in y.items():
-                write(s, a * HOP, v[:, :n - a * HOP])
-            print(f"PROGRESS {min(n, b * HOP) / RATE:.1f} {n / RATE:.1f}", flush=True)
-    for f in files.values():
-        f.close()
-    print("DONE", flush=True)
+    def _run(self, x, lead, stems):
+        nets, stems = self.local.nets, [s for s in STEMS if s in stems]
+        n, names = x.shape[1], needed(stems)
+        for m in names:
+            if m not in nets:
+                nets[m] = Net(f"{self.models}/{m}.onnx")
+        x = np.pad(x, ((0, 0), (0, -n % HOP)))
+        y = masked(x, {m: nets[m].run(x) for m in names}, stems)
+        return {s: v[:, lead:n] for s, v in y.items()}
 
 
-def low_end(x):
-    """Where the low end comes in for good, in samples, a little earlier: from there on it is louder than half of what it
-    usually is, for eight seconds."""
-    step = RATE // 10
-    m = x.mean(0)
-    m = m[:len(m) // step * step].reshape(-1, step)
-    if len(m) < 10 * BEAT_S:
-        return 0
-    e = np.sqrt((np.abs(np.fft.rfft(m * np.hanning(step))[:, 4:14]) ** 2).sum(1))              # 40 to 130 Hz
-    e = np.convolve(e, np.ones(10) / 10, "same")
-    on = np.convolve(e > 0.5 * np.percentile(e, 75), np.ones(80), "valid") >= 72
-    first = int(np.argmax(on)) if on.any() else len(m) // 3
-    return max(0, min(first - 20, len(m) - 10 * BEAT_S)) * step
+def from_pcm(b):
+    return np.frombuffer(b, "<i2").reshape(-1, 2).T.astype(np.float32) / 32768
+
+
+def to_pcm(v):
+    return (np.clip(v.T, -1, 1) * 32767).astype("<i2").tobytes()
+
+
+def serve(models, threads):
+    pieces, lock, src, out = Pieces(models, threads), threading.Lock(), sys.stdin.buffer, sys.stdout.buffer
+
+    def answer(o, body=b""):
+        with lock:
+            out.write(json.dumps(o).encode() + b"\n" + body)
+            out.flush()
+
+    def done(q, stems, f):
+        try:
+            y = f.result()
+            body = b"".join(to_pcm(y[s]) for s in stems)
+        except Exception as e:                                                # noqa: BLE001
+            return answer({"id": q["id"], "error": str(e) or "the separator failed"})
+        answer({"id": q["id"], "bytes": len(body)}, body)
+
+    while True:
+        line = src.readline()
+        if not line:
+            break
+        q = json.loads(line)
+        x = from_pcm(src.read(q["bytes"]))
+        stems = [s for s in STEMS if s in q["stems"]]
+        pieces.submit(x, q["lead"], stems).add_done_callback(lambda f, q=q, stems=stems: done(q, stems, f))
+    os._exit(0)                                                               # nobody listens any more
 
 
 if __name__ == "__main__":
     if os.name == "nt":                                                       # whatever plays goes first
         import ctypes
         ctypes.windll.kernel32.SetPriorityClass(ctypes.c_void_p(-1), 0x4000)
-    try:
-        main(sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4].split(","), int(sys.argv[5]) if len(sys.argv) > 5 else 3)
-    except Exception as e:
-        print(f"ERROR {e}", flush=True)
-        sys.exit(1)
+    serve(sys.argv[1], int(sys.argv[2]) if len(sys.argv) > 2 else 3)

@@ -1,18 +1,14 @@
 // The web app's side of songs that are not split (on the rig: bridge/music.js): a folder of music on this PC, opened with
-// the browser's own folder picker, and stems taken out of a song on the spot by SpatialStage Helper ("quick", from 1.5
-// on) when it is put on a deck. Nothing is written in the folder, and the songs stay on this PC.
+// the browser's own folder picker, and what a deck of the Decks needs to play one: decklive.js in a worker, with SpatialStage
+// Helper ("piece", from 1.6 on) to separate it while it plays. Nothing is written in the folder, and the songs stay on this PC.
 //
-//   const music = SSMusic.create({ fileOf(name), changed(), beat(name) })    beat: async, looks for its beat (ears), as early as that can be; fileOf: the file of an unsplit song in the playlist, or null
+//   const music = SSMusic.create({ fileOf(name), changed(), sound(k, run, at, [L, R]), cleared(run) })    fileOf: the file of an unsplit song in the playlist, or null
 //   music.list({ q, from, count })   music.pick()   music.again()   music.remove(folder)     see deckui.js page.music
 //   music.has(name)  music.find(name)  music.file(name) async
-//   music.prepare(name, stems, sec, still, say)    see decks.js host.prepare
-//   music.sure(name)             there is a kick to find its beat by      music.ears(name)   what the beat is found from
-//   music.take(name, stems)      { rate, frames, st: [[L, R] or null x 6], done, kick, key }: copies, for the worker (djmash.js)
+//   music.start(k, o, { say, wave, run })   async: decklive.js start, with a worker of its own      music.live(op, ...)   the rest of it
 (function () {
   'use strict';
-  const AUDIO = /\.(mp3|flac|wav|m4a|aac|ogg|opus|webm|aif|aiff)$/i, STEMS = ['vocals', 'drums', 'bass', 'other'], ALL = ['vocals', 'drums', 'bass', 'guitar', 'piano', 'other'], RATE = 44100, KEEP = 2, MOST_S = 15 * 60, HEARD_S = 5;
-  const NAMES = { vocals: 'the voice', drums: 'the drums', bass: 'the bass', other: 'the melody' };
-  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const AUDIO = /\.(mp3|flac|wav|m4a|aac|ogg|opus|webm|aif|aiff)$/i, RATE = 44100, MOST_S = 15 * 60, WORKER = document.currentScript.src.replace(/music\.js.*$/, 'decklive.js');
   const order = (a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
   // The folder's handle outlives the page, in the browser's own database; it asks before it is opened again.
   const store = (write) => new Promise((ok) => {
@@ -22,7 +18,7 @@
     } catch (e) { ok(null); }
   });
 
-  function create({ fileOf, changed, beat }) {
+  function create({ fileOf, changed, sound, cleared }) {
     let folders = [], songs = [], byName = new Map(), scanning = 0, shut = [];       // folders: { name, handle }; shut: known from last time
     const sort = () => { songs.sort((a, b) => order(a.folder, b.folder) || order(a.title, b.title)); byName = new Map(songs.map((s) => [s.name, s])); changed(); };
     const add = (root, path, get) => { const parts = path.split('/'), title = parts.pop().replace(/\.[^.]+$/, ''), folder = parts.pop() || root; songs.push({ name: `music:${root}/${path}`, title, folder, root, get, find: (title + ' ' + folder).toLowerCase() }); };
@@ -47,75 +43,38 @@
 
     /* ---- what a deck needs of a song ---- */
 
-    const work = new Map();            // name -> { mix: a promise of [L, R], from, kick, sep: Map(stem -> { L, R, done, complete, heard }), run }
     async function read(name) {
       const f = await file(name), C = window.OfflineAudioContext || window.webkitOfflineAudioContext; let a;
       try { a = await new C(2, RATE, RATE).decodeAudioData(await f.arrayBuffer()); } catch (e) { throw new Error('this file cannot be read'); }
       const n = Math.min(a.length, MOST_S * RATE), L = a.getChannelData(0).slice(0, n); return [L, a.numberOfChannels > 1 ? a.getChannelData(1).slice(0, n) : L.slice()];
     }
-    function opened(name) {
-      let w = work.get(name); if (w && !w.failed) { work.delete(name); work.set(name, w); return w; }
-      w = { name, from: null, kick: null, sep: new Map(), run: null, users: 0 }; work.set(name, w); w.mix = read(name); w.mix.catch(() => { w.failed = true; });
-      for (const [n, x] of [...work].slice(0, -KEEP)) if (!x.users && !x.run) work.delete(n);
-      return w;
-    }
     // Why no stems can be taken out here, or ''.
     async function cannot() {
       if (!SSHelper.info && SSHelper.seen) await SSHelper.probe();
       if (!SSHelper.info) return 'The whole song plays: taking single stems out of it needs SpatialStage Helper running on this PC (Split window).';
-      if (!SSHelper.supports('quick')) return 'The whole song plays: taking single stems out of it needs the new SpatialStage Helper (1.5). Download it again and run its installer.';
+      if (!SSHelper.supports('piece')) return 'The whole song plays: taking single stems out of it needs the new SpatialStage Helper (1.6). Download it again and run its installer.';
       const l = await SSHelper.live().catch(() => null); return l && l.installed ? '' : 'The whole song plays: the separator is not installed yet. Open Live separate once, it is set up there.';
     }
-    function heard(mix, s, a, b) { const n = RATE / 2; let c = 0; for (let i = Math.round(a * RATE); i + n <= b * RATE; i += n) { let e = 0, m = 0; for (let j = i; j < i + n; j += 4) { e += s[j] * s[j]; m += mix[j] * mix[j]; } e = Math.sqrt(e * 4 / n); if (e > 0.006 && e > 0.15 * Math.sqrt(m * 4 / n)) c += 0.5; } return c; }
-    function separate(w, stems) {
-      const run = w.run = { stems, wanted: [], error: null };
-      const st = new Map(); (async () => {
-        const [L, R] = await w.mix, job = await SSHelper.startQuick(new Blob([SSWav.encodeWav([L, R], RATE)], { type: 'audio/wav' }), stems);
-        for (const s of stems) { const x = { L: new Float32Array(L.length), R: new Float32Array(L.length), done: 0, total: L.length / RATE, complete: false, heard: 0 }; st.set(s, x); w.sep.set(s, x); }
-        try {
-          for (;;) {
-            if (!run.wanted.some((f) => f())) throw new Error('given up');
-            const v = await SSHelper.quick(job.id); if (v.error) throw new Error(v.error);
-            if (v.beat !== null && w.from === null) { w.kick = await SSHelper.quickSound(job.id, 'beat', 0, 1e9); w.from = v.beat; }
-            for (const [s, x] of st) if (v.done > x.done) {
-              const a = Math.round(x.done * RATE), b = Math.min(L.length, Math.round(v.done * RATE)), [l, r] = await SSHelper.quickSound(job.id, s, a, b); x.L.set(l.subarray(0, L.length - a), a); x.R.set(r.subarray(0, L.length - a), a); x.heard += heard(L, x.L, x.done, v.done); x.done = v.done;
-            }
-            if (v.state === 'done') break; await sleep(300);
-          }
-          for (const x of st.values()) x.complete = true;
-        } finally { SSHelper.dropQuick(job.id).catch(() => {}); }
-      })().catch((e) => { run.error = e; for (const s of st.keys()) w.sep.delete(s); }).then(() => { if (w.run === run) w.run = null; });
-      return run;
+    // It is separated and put in time beside the page (decklive.js); known: what was found of the songs so far.
+    let worker = null, count = 0; const known = new Map(), runs = new Map();
+    const io = { load: (name) => read(name), pieces: (x, lead, stems) => SSHelper.piece(x, lead, stems), cannot, kept: async (name, v) => { if (v === undefined) return known.get(name) || null; known.delete(name); known.set(name, v); if (known.size > 300) known.delete(known.keys().next().value); } };
+    function up() {
+      if (worker) return worker;
+      const w = worker = new Worker(WORKER);
+      w.onmessage = async ({ data: d }) => {
+        if (d.call) { try { const ok = await io[d.what](...d.x); w.postMessage({ answer: d.call, ok }, d.what === 'load' ? ok.map((a) => a.buffer) : []); } catch (e) { w.postMessage({ answer: d.call, no: e.message || String(e) }); } return; }
+        if (d.sound) return void sound(...d.sound);
+        if (d.clear) return void cleared(d.clear);
+        const [, run, m] = d.tell, r = runs.get(run); if (!r) return;
+        if (m.say !== undefined) r.say(m.say); else if (m.ready) { r.ready = true; r.ok(Object.assign(m.ready, { run })); } else if (m.wave) r.wave(m.wave); else if (m.error) { runs.delete(run); if (r.ready) r.say('It stopped: ' + m.error); else r.no(new Error(m.error)); }
+      };
+      w.onerror = (e) => { if (worker !== w) return; worker = null; w.terminate(); for (const r of runs.values()) if (r.ready) r.say('It stopped. Drag it here again.'); else r.no(new Error(e.message || 'the separator stopped')); runs.clear(); };
+      return w;
     }
-    async function prepare(name, stems, sec, still, say) {
-      const w = opened(name), need = stems.length > STEMS.length ? [] : stems.filter((x) => STEMS.includes(x)); w.users++;
-      try {
-        say('Opening the file…'); await w.mix;
-        const no = need.every((x) => (w.sep.get(x) || {}).complete) && w.from !== null ? '' : await cannot(); if (no) return { complete: true, whole: need.length ? no : '' };
-        let mine = null; const join = (run) => { if (run !== mine) { mine = run; run.wanted.push(still); } }, what = need.map((x) => NAMES[x]).join(' and ');
-        for (;;) {
-          if (!still()) throw new Error('given up');
-          if (mine && mine.error && mine.error.message !== 'given up') throw mine.error;
-          const missing = need.filter((x) => !w.sep.has(x));
-          if (w.run) { join(w.run); if (missing.some((x) => !w.run.stems.includes(x))) { say('Waiting for another stem of it…'); await sleep(200); continue; } } else if (missing.length || w.from === null) join(separate(w, missing));
-          const all = need.map((x) => w.sep.get(x)).filter(Boolean), complete = all.length === need.length && all.every((x) => x.complete), done = all.length ? Math.min(...all.map((x) => (x.complete ? Infinity : x.done))) : 0;
-          if (w.from !== null && !w.beat) w.beat = beat(name).catch(() => {});
-          if (w.from !== null && (complete || (all.length === need.length && done >= sec && all.some((x) => x.heard >= HEARD_S)))) await w.beat;
-          if (w.from !== null) { if (complete) return { complete: true, silent: need.length > 0 && !all.some((x) => x.heard >= 2) }; if (all.length === need.length && done >= sec && all.some((x) => x.heard >= HEARD_S)) return { complete: false }; }
-          const x = all.find((y) => !y.complete); say(w.from === null || !x ? 'Finding its beat…' : `Taking out ${what}: ${Math.round(100 * x.done / x.total)}%`); await sleep(200);
-        }
-      } finally { w.users--; }
-    }
-    // Copies of what there is by now: the wanted stems, and all that is left as the melody.
-    async function take(name, stems) {
-      const w = opened(name), [L, R] = await w.mix, have = stems.length > STEMS.length ? [] : stems.filter((x) => w.sep.has(x)), part = have.map((x) => w.sep.get(x)).filter((x) => !x.complete), done = part.length ? Math.min(...part.map((x) => x.done)) : null, n = done === null ? L.length : Math.min(L.length, Math.floor(done * RATE));
-      const st = ALL.map((s) => { if (have.includes(s)) { const x = w.sep.get(s); return [x.L.slice(0, n), x.R.slice(0, n)]; } if (s !== 'other') return null; const l = L.slice(0, n), r = R.slice(0, n); for (const h of have) { const x = w.sep.get(h); for (let i = 0; i < n; i++) { l[i] -= x.L[i]; r[i] -= x.R[i]; } } return [l, r]; });
-      return { rate: RATE, frames: n, st, done, key: name + '|' + (have.join('+') || 'whole') };
-    }
-    // What the beat is found from: all of it, and the drums of a part of it.
-    async function ears(name) { const w = opened(name), [L, R] = await w.mix; return { src: { rate: RATE, frames: L.length, st: ALL.map((s) => (s === 'other' ? [L.slice(), R.slice()] : null)) }, kick: w.kick && { from: w.from, rate: RATE, frames: w.kick[0].length, L: w.kick[0], R: w.kick[1] } }; }
-    const sure = (name) => !!(work.get(name) || {}).kick;
-    return { sure, list, pick, again, remove, prepare, take, ears, file, has: (name) => String(name).startsWith('music:'), find: (name) => { const s = byName.get(name); return s ? { name: s.name, title: s.title, folder: s.folder } : null; }, open };
+    const live = (op, ...x) => { if (op === 'hint') up(); if (worker) worker.postMessage({ op, x }); if (op === 'keep') for (const [n, r] of runs) if (r.k === x[0] && (x[1] === null || (n !== x[1] && r.ready))) { runs.delete(n); if (!r.ready) r.no(new Error('given up')); } };
+    // A second of it is enough to begin with: what comes later is put behind it on the sample.
+    const start = (k, o, on) => { const run = ++count; for (const [n, r] of runs) if (r.k === k && !r.ready) { runs.delete(n); r.no(new Error('given up')); } return new Promise((ok, no) => { runs.set(run, Object.assign({ k, ok, no }, on)); on.run(run); up().postMessage({ op: 'start', x: [Object.assign({ k, run, lead: 1.2 }, o)] }); }); };
+    return { list, pick, again, remove, start, live, active: () => runs.size > 0, waits: (run) => runs.has(run), file, has: (name) => String(name).startsWith('music:'), find: (name) => { const s = byName.get(name); return s ? { name: s.name, title: s.title, folder: s.folder } : null; }, open };
   }
   window.SSMusic = { create };
 })();

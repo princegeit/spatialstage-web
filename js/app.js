@@ -3924,19 +3924,8 @@ const mixId = (song) => { if (!mixIds.has(song)) mixIds.set(song, 'mix piece ' +
 const isMix = () => !!engine.song && !songs.some((s) => s.name === engine.song.name);
 // Songs that are not split: those of a folder of this PC, and those of the list that still play as one sound.
 const plainSong = (name) => { const s = songs.find((x) => x.name === name); return s && canSplit(s) ? s : null; };
-const music = SSMusic.create({ fileOf: (name) => (plainSong(name) || {}).file || null, changed: () => { if (deckReady) deckWin.musicChanged(); }, beat: (name) => rawBeat(name) });
-let deckReady = false; const rawBeats = new Map();
-// Found without the helper it is only a guess, and is looked for again once there is a kick to go by.
-async function rawBeat(name) { const key = name + (music.sure(name) ? '|sure' : ''), had = rawBeats.get(key); if (had) return had; const { src, kick } = await music.ears(name); return deckKeep(rawBeats, key, await SSDJWeb.work({ op: 'beat', src, kick }, src.st[5].map((a) => a.buffer)), 30); }
-// As deckLook, of what was taken out of such a song by now.
-async function rawLook(name, stems) {
-  const b = await rawBeat(name);
-  const s = await music.take(name, stems), { done } = s, key = s.key + (music.sure(name) ? '|sure' : ''), src = { rate: s.rate, frames: s.frames }; let info = done ? null : deckInfo.get(key), st = s.st, beat = b.beat;
-  if (beat.at && done) { const t = beat.at.filter((x) => x < done); if (t.length > 1) beat = Object.assign({}, beat, { at: t }); }
-  if (!info) { const r = await SSDJWeb.work({ op: 'look', keep: true, m: b.m, beat, src: { st, rate: s.rate, frames: s.frames } }, st.filter(Boolean).flat().map((a) => a.buffer)); info = r.info; st = r.st; if (!done) deckKeep(deckInfo, key, info, 300); }
-  stems = SSDJMash.audible(info.facts, stems);
-  return { info, stems, done, src: Object.assign(src, { st: st.map((x, i) => (stems.includes(SSDJMix.STEMS[i]) ? x : null)) }) };
-}
+const music = SSMusic.create({ fileOf: (name) => (plainSong(name) || {}).file || null, changed: () => { if (deckReady) deckWin.musicChanged(); }, sound: (k, run, at, x) => { const l = liveSounds.get(run); if (l) engine.addPart(l, at, x); }, cleared: (run) => { const l = liveSounds.get(run); if (l) l.parts.length = 0; } });
+let deckReady = false; const liveSounds = new Map();      // run -> a sound that is still being made
 async function deckLook(name, stems, strict) {
   const piece = isMix() && mixId(engine.song) === name, song = piece ? { name } : songs.find((s) => s.name === name); if (!song) throw new Error('it is not in the list');
   let info = deckInfo.get(name); if (info && !stems) return { info };
@@ -3953,6 +3942,8 @@ async function deckLook(name, stems, strict) {
   }
   return { info, stems, src: stems && { rate: src.rate, frames: src.frames, st: st.map((s, i) => (want[i] ? s : null)) } };
 }
+const deckArmed = [null, null], liveNow = () => ({ id: isMix() ? mixId(engine.song) : engine.song ? engine.song.name : null, position: engine.song ? engine.position() : 0, playing: engine.playing });
+setInterval(() => { if (music.active()) music.live('now', liveNow()); }, 200);
 const deckBusy = async (f) => { deckWork++; try { return await f(); } finally { deckWork--; } };
 const decks = new SSDecks.Decks({
   songs: async () => songs.map((s) => ({ name: s.name, title: s.name, duration: s.duration || null, unsplit: canSplit(s) })),
@@ -3962,21 +3953,26 @@ const decks = new SSDecks.Decks({
   // Only what has been on a deck or has played: a song has to be read whole for this.
   raw: (name) => music.has(name) || !!plainSong(name),
   find: async (name) => { const s = music.find(name); if (!s) { const p = plainSong(name); return p && { name, title: name }; } const there = songs.find((x) => !canSplit(x) && x.name.toLowerCase() === s.title.toLowerCase()); return there ? { name: there.name, title: there.name } : s; },
-  prepare: music.prepare,
+  live: async (k, { base, from, stems, move, tune, cells }, say) => {
+    await engine.ensure(); const B = (await deckLook(base)).info, wave = 'deck' + k + '#' + ++deckIds, sound = { rate: B.rate, length: B.frames, duration: B.frames / B.rate, parts: [] }; music.live('now', liveNow());
+    const r = await music.start(k, { name: from, stems, base: { beat: B.beat, key: B.key, rms: B.rms, rate: B.rate, frames: B.frames }, baseId: base, move, tune, cells }, { say, wave: (w) => deckKeep(deckWaves, wave, w, 12), run: (n) => { sound.run = n; liveSounds.set(n, sound); } });
+    return { move: r.move, cells: r.cells, shift: r.shift, change: r.change, loose: r.loose, stems: r.stems, whole: r.whole, wave, sound };
+  },
+  cells: (k, cells) => music.live('cells', k, cells), hint: (name) => music.live('hint', name),
   open: async (name) => {
     const s = music.find(name); if (!s) throw new Error('it is not in the music folder any more');
     const at = () => songs.findIndex((x) => x.name.toLowerCase() === s.title.toLowerCase()); if (at() < 0) await addFiles([await music.file(name)]);
     if (at() < 0) throw new Error('this file cannot be read'); if (loading ? loading.song !== songs[at()] : songs[at()] !== loadedSong || !engine.playing) loadSongIndex(at(), true);
   },
   compare: async (base, names) => SSDJWeb.work({ op: 'rank', base: (await deckLook(base)).info, guests: names.filter((n) => deckInfo.has(n)).map((name) => ({ name, info: deckInfo.get(name) })) }, []),
-  render: (k, { base, from, stems, move, tune, avoid, after, soon, strict, more }) => deckBusy(async () => {
-    const B = (await deckLook(base)).info, g = music.has(from) || plainSong(from) ? await rawLook(from, stems) : await deckLook(from, stems, strict), wave = 'deck' + k + '#' + ++deckIds;
-    const r = await SSDJWeb.work({ op: 'layer', src: g.src, info: g.info, base: B, stems: g.stems, move, tune, avoid, from: after, soon, more }, g.src.st.filter(Boolean).flat().map((a) => a.buffer));
+  render: (k, { base, from, stems, move, tune, avoid, after, soon, strict }) => deckBusy(async () => {
+    const B = (await deckLook(base)).info, g = await deckLook(from, stems, strict), wave = 'deck' + k + '#' + ++deckIds;
+    const r = await SSDJWeb.work({ op: 'layer', src: g.src, info: g.info, base: B, stems: g.stems, move, tune, avoid, from: after, soon }, g.src.st.filter(Boolean).flat().map((a) => a.buffer));
     const sound = engine.ctx.createBuffer(2, r.audio[0].length, B.rate); r.audio.forEach((a, c) => sound.copyToChannel(a, c));
     deckKeep(deckWaves, wave, r.wave, 12);
-    return { move: r.move, cells: r.cells, shift: r.shift, change: r.change, loose: r.loose, stems: g.stems, parts: r.parts, done: g.done, more: r.more, wave, sound };
+    return { move: r.move, cells: r.cells, shift: r.shift, change: r.change, loose: r.loose, stems: g.stems, parts: r.parts, wave, sound };
   }),
-  arm: (k, sound, over) => { if (!over || engine.layers[INPUT_STEMS[k]] && engine.layers[INPUT_STEMS[k]].song === engine.song) engine.setLayer(INPUT_STEMS[k], sound); },
+  arm: (k, sound, over) => { deckArmed[k] = sound; music.live('keep', k, sound ? sound.run || 0 : null); for (const n of [...liveSounds.keys()]) if (!deckArmed.some((s) => s && s.run === n) && !music.waits(n)) liveSounds.delete(n); if (!over || engine.layers[INPUT_STEMS[k]] && engine.layers[INPUT_STEMS[k]].song === engine.song) engine.setLayer(INPUT_STEMS[k], sound); },
   level: (k, gain, ms) => engine.setLayerGain(INPUT_STEMS[k], gain, ms),
   duck: (stems) => engine.duck(stems.flatMap((s) => (s === 'drums' ? ['drums', ...DRUM_PARTS] : [s]))),
   show: (k) => { addInputStem(INPUT_STEMS[k]); },

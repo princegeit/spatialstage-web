@@ -278,9 +278,11 @@
         const on = s.title === now.title, row = h('div', 'dk-s raw' + (on ? ' on' : '')), n = button('n', s.title, () => this._put(s, 0), 'Play ' + s.title), send = h('div');
         for (const k of [0, 1]) { const b = button(v.decks[k].name === s.name ? 'in' : '', String(k + 1), () => this._put(s, k + 1), `Put this song on Stem ${k + 1}`); b.setAttribute('aria-label', `${s.title} to Stem ${k + 1}`); b.style.setProperty('--c', this.page.colours[k]); send.append(b); }
         row.carried = { name: s.name, title: s.title }; row.append(n, send); box.append(row);
+        // Rested on: it may be wanted next, so its beat is looked for already.
+        row.addEventListener('pointerenter', (e) => { clearTimeout(this.resting); if (e.pointerType === 'mouse') this.resting = setTimeout(() => this._hint(s.name), 350); }); row.addEventListener('pointerleave', () => clearTimeout(this.resting)); row.addEventListener('pointerdown', () => this._hint(s.name));
       }
       if (m.songs.length < m.total) box.append(button('dk-b dk-more', `Show more (${m.total - m.songs.length} left)`, () => this._ask(true)));
-      if (!m.songs.length && !m.first && !m.scanning && !m.error) box.append(h('p', 'dk-empty', m.folders.length ? 'No song by that name.' : m.ask ? 'Its songs are here again as soon as you open it.' : may ? 'Open the folder your music is in. Songs in it need not be split: click one to play it, or drag it onto a stem, and only the part you chose there is taken out of it.' : 'No music folder yet. It is chosen on the PC itself: Decks, Music folder.'));
+      if (!m.songs.length && !m.first && !m.scanning && !m.error) box.append(h('p', 'dk-empty', m.folders.length ? 'No song by that name.' : m.ask ? 'Its songs are here again as soon as you open it.' : may ? 'Open the folder your music is in. Songs in it need not be split: click one to play it, or drag it onto a stem, and only the part you chose there is heard: it is separated while it plays.' : 'No music folder yet. It is chosen on the PC itself: Decks, Music folder.'));
       this.listEl.append(box);
     }
     _saved(v) {
@@ -302,7 +304,7 @@
       if (!id) return null;
       const w = this.waves.get(id); if (w !== undefined) return w;
       this.waves.set(id, null); for (const old of [...this.waves.keys()].slice(0, -8)) this.waves.delete(old);
-      this.page.wave(id).then((data) => { this.waves.set(id, new Wave(data, this.tint[lane])); this.mapSig = ''; }, () => { setTimeout(() => this.waves.delete(id), 2000); });
+      this.page.wave(id).then((data) => { if (!data.length) throw new Error('not yet'); return data; }).then((data) => { this.waves.set(id, new Wave(data, this.tint[lane])); this.mapSig = ''; }, () => { setTimeout(() => this.waves.delete(id), 2000); });
       return null;
     }
     _size(cv) { const r = Math.min(2, window.devicePixelRatio || 1), w = cv.clientWidth, t = cv.clientHeight; if (cv.width !== Math.round(w * r) || cv.height !== Math.round(t * r)) { cv.width = Math.round(w * r); cv.height = Math.round(t * r); this.mapSig = ''; } const g = cv.getContext('2d'); g.setTransform(r, 0, 0, r, 0, 0); return [g, w, t]; }
@@ -356,6 +358,7 @@
       if (len) { const X = at / len * W; g.fillStyle = 'rgba(0,0,0,0.45)'; g.fillRect(0, 0, X, 56); g.fillStyle = '#fff'; g.fillRect(X - 1, 0, 2, H); }
     }
 
+    _hint(name) { clearTimeout(this.resting); if (this.hinted !== name && this.view && this.view.on) { this.hinted = name; this.page.send({ hint: name }); } }
     /* A song dragged out of the playlist (or out of what also fits) onto a stem: its panel, its waveform or its row of blocks.
        On the waveform of the song itself it plays instead. With a finger: hold it for a moment first, so the list can still be scrolled. */
     _carrying() {

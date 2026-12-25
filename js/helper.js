@@ -99,16 +99,15 @@
     installLive: () => json('/live/install', { method: 'POST' }, 15000),
     get liveUrl() { return BASE.replace('http', 'ws') + '/live/stream'; },
 
-    // Helper 1.5+ ("quick"): stems out of a song in a few seconds, for the Decks (js/music.js).
-    // quick(id): { state, beat (where its half minute of drums starts, s; null: not yet), done, total (s), error }
-    startQuick: (wav, stems) => json('/quick?stems=' + (stems.join(',') || '-'), { method: 'POST', headers: { 'Content-Type': 'audio/wav' }, body: wav }, 120000),
-    quick: (id) => json('/quick/' + id),
-    // Frames a to b of a stem (or of 'beat'), as [L, R].
-    async quickSound(id, stem, a, b) {
-      const r = await call('/quick/' + id + '/' + stem + '?from=' + a + '&to=' + b, {}, 60000); if (!r.ok) throw new Error('the helper has not separated it');
-      const x = new Int16Array(await r.arrayBuffer()), n = x.length >> 1, L = new Float32Array(n), R = new Float32Array(n); for (let i = 0; i < n; i++) { L[i] = x[2 * i] / 32768; R[i] = x[2 * i + 1] / 32768; } return [L, R];
+    // Helper 1.6+ ("piece"): stems of a few seconds of sound, for a song on the Decks that was never split (js/decklive.js).
+    // x: [L, R] at 44.1 kHz, of which the first `lead` samples only lead up to it.  -> { stem: [L, R] }
+    async piece([L, R], lead, stems) {
+      const n = L.length, pcm = new Int16Array(2 * n); for (let i = 0; i < n; i++) { pcm[2 * i] = Math.max(-32768, Math.min(32767, Math.round(L[i] * 32768))); pcm[2 * i + 1] = Math.max(-32768, Math.min(32767, Math.round(R[i] * 32768))); }
+      const r = await call('/piece?lead=' + lead + '&stems=' + stems.join(','), { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: pcm }, 60000);
+      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'the helper could not separate it');
+      const b = new Int16Array(await r.arrayBuffer()), m = n - lead, out = {}; ['vocals', 'drums', 'bass', 'other'].filter((s) => stems.includes(s)).forEach((s, q) => { const l = new Float32Array(m), t = new Float32Array(m); for (let i = 0, j = 2 * m * q; i < m; i++, j += 2) { l[i] = b[j] / 32768; t[i] = b[j + 1] / 32768; } out[s] = [l, t]; });
+      return out;
     },
-    dropQuick: (id) => json('/quick/' + id, { method: 'DELETE' }),
 
     // The helper's cache key: a hash of the file's bytes, so a song is
     // recognised as already split however it is named or wherever it

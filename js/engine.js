@@ -1356,7 +1356,9 @@
     }
 
     /* The Decks (js/decks.js; the rig's 270+k / 275+k): a sound as long as the song, played on a stem along with it,
-       wherever the song is. A layer belongs to the song it was made for. What it played before goes on until the new one is there. */
+       wherever the song is. A layer belongs to the song it was made for. What it played before goes on until the new one is there.
+       buffer: an AudioBuffer, or one that is still being made (js/decklive.js): { rate, length, parts: [{ at, buffer }] }, filled by addPart;
+       its parts overlap a little and are added up. */
     setLayer(stem, buffer, sec = FADE.join) {
       const was = this.layers[stem]; if (!was && !buffer) return;
       let l = was;
@@ -1368,9 +1370,23 @@
       const l = this.layers[stem]; if (!l) return;
       const g = l.gain.gain, t = this.ctx.currentTime; g.cancelScheduledValues(t); g.setTargetAtTime(gain, t, Math.max(0.001, ms / 3000));
     }
+    // One part of it more, from sample `at` on.
+    addPart(live, at, x) {
+      const buffer = this.ctx.createBuffer(2, x[0].length, live.rate); x.forEach((a, c) => buffer.copyToChannel(a, c));
+      live.parts.push({ at, buffer });
+      for (const s in this.layers) { const l = this.layers[s]; if (l.buffer === live && l.src && l.src.play) l.src.play({ at, buffer }); }
+    }
+    _startParts(l, t, at, up) {
+      const live = l.buffer, bus = this.ctx.createGain(), going = new Set(), zero = t - at; bus.connect(l.gain);
+      if (up > 0) { bus.gain.value = 0; bus.gain.setValueCurveAtTime(CURVE, t, up); }
+      const play = (p) => { const s = this.ctx.createBufferSource(), when = zero + p.at / live.rate, late = Math.max(0, Math.max(t, this.ctx.currentTime + 0.01) - when); if (late >= p.buffer.duration) return; s.buffer = p.buffer; s.connect(bus); s.onended = () => { going.delete(s); s.disconnect(); }; going.add(s); s.start(when + late, late); };
+      for (const p of live.parts) play(p);
+      l.src = { play, fader: bus, disconnect() {}, stop: (when) => { for (const s of going) try { s.stop(when); } catch (e) {} setTimeout(() => bus.disconnect(), Math.max(0, (when || 0) - this.ctx.currentTime) * 1000 + 200); } };
+    }
     _startLayer(l, up = 0) {
       if (!l.buffer || l.song !== this.song) return;
       const t = Math.max(this.startedAt, this.ctx.currentTime + 0.03), at = this.offset + (t - this.startedAt);
+      if (l.buffer.parts) return this._startParts(l, t, at, up);
       if (at >= l.buffer.duration) return;
       l.src = this._voice(l.buffer, l.gain, t, at, up);
     }

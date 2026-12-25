@@ -96,7 +96,7 @@
   const only = (info, has) => ({ n: info.n, loud: info.loud.map((l, s) => (has(s) ? l : l.map(() => 0))), notes: info.notes });
   const clamp = (v, lo = 0, hi = 1) => Math.max(lo, Math.min(hi, v));
 
-  function match(base, guest, stems, { avoid = '', from = 0, soon = false, at = null, more = null, r = 1, f = 1 } = {}) {
+  function match(base, guest, stems, { avoid = '', from = 0, soon = false, at = null, r = 1, f = 1 } = {}) {
     const idx = stems.map((s) => NAMES.indexOf(s)).filter((i) => i >= 0), mine = (s) => idx.includes(s), tonal = idx.some((s) => s !== 1), n = base.n;
     const drums = heard(some(base, [1])), voice = heard(some(base, [0])), own = base.facts.stems[0] >= 0.12, sings = mine(0);
     const G = rebar(level(bed(guest, (s) => mine(s) && s !== 1).v), guest.n, f, 12), B = level(bed(base, (s) => !mine(s) && s !== 1).v), GC = moving(G), BC = moving(B), m = G.length / 12;
@@ -123,8 +123,6 @@
     } else for (let move = -Math.floor(m / PHRASE) * PHRASE; move < n; move += PHRASE) try1(look(move, 0, n, fair), -0.0005 * Math.abs(move));
     const move = best.move, cells = new Array(n).fill('0');
     if (soon && at === null) { for (let p = 0; best.now + p < n && first + p < m; p += 4) { let c = 0; for (let i = 0; i < 4; i++) c += on[first + p + i] || 0; if (c >= 3 || !p) cells.fill('1', best.now + p, Math.min(n, best.now + p + 4)); } }
-    // Already on, and more of it has been made since: from bar `more` on, wherever there is something to hear.
-    else if (more !== null) { for (let p = Math.max(0, more); p < n && p - move < m; p += 4) { let c = 0; for (let i = 0; i < 4; i++) c += on[p - move + i] || 0; if (c >= 3) cells.fill('1', p, Math.min(n, p + 4)); } }
     else {
       // Eight bars at a time, never on without a rest for more than 32, and not where the notes rub.
       const parts = []; let run = 0;

@@ -84,7 +84,7 @@ spatialstage_helper.py   the helper: a small web server on 127.0.0.1:47800
 separate_worker.py       runs Demucs on one song
 drums_worker.py          splits a song's drums into kit parts (MDX23C DrumSep)
 live_separate.py         separates sound while it plays (StemgenRT)
-quick_separate.py        takes stems out of a song for the Decks (same model)
+quick_separate.py        separates a song on the Decks while it plays (same model)
 uninstall.ps1            the uninstaller
 
 Demucs is by Meta AI Research (MIT licence): https://github.com/adefossez/demucs

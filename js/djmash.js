@@ -180,14 +180,15 @@
   // A beat for a song that has no steady one: where its sounds start (all stems, the drums most), the tempo they
   // repeat at, and then the row of beats through the whole song that meets most of them while hardly changing pace.
   // Something always comes out, if need be 120 to the minute.
-  function follow(src, m) {
+  // tempo: only { P } is wanted. src.one: all of the song is in channel 2.
+  function follow(src, m, tempo) {
     const N = 1 << 15, FPS = 200, { rate, frames } = src, hop = rate / FPS, T = Math.floor(frames / hop), none = { P: 0.5, edge: 0, at: null };
     if (T < 8 * FPS) return { P: 0.5, edge: 0, at: Array.from({ length: Math.max(2, Math.ceil(T / FPS / 2) + 1) }, (_, i) => i * 2) };
     const E = [0, 1, 2].map(() => new Float32Array(T + 1)), mix = new Float32Array(N), x = new Float32Array(N), k1 = 1 - Math.exp(-2 * Math.PI * 150 / rate), k2 = 1 - Math.exp(-2 * Math.PI * 2500 / rate); let a = 0, b = 0;
     for (let at = 0; at < frames; at += N) {
       const n = Math.min(N, frames - at); mix.fill(0);
-      for (let ch = 0; ch < 12; ch++) { src.read(ch, at, n, x); const g = ch >> 1 === 1 ? 1 : 0.5; for (let i = 0; i < n; i++) mix[i] += g * x[i]; }
-      for (let i = 0; i < n; i++) { a += k1 * (mix[i] - a); b += k2 * (mix[i] - b); const j = Math.floor((at + i) / hop), lo = a, mi = b - a, hi = mix[i] - b; E[0][j] += lo * lo; E[1][j] += mi * mi; E[2][j] += hi * hi; }
+      for (let ch = src.one ? 2 : 0; ch < (src.one ? 3 : 12); ch++) { src.read(ch, at, n, x); const g = ch >> 1 === 1 ? 1 : 0.5; for (let i = 0; i < n; i++) mix[i] += g * x[i]; }
+      const [E0, E1, E2] = E; for (let i = 0; i < n; i++) { a += k1 * (mix[i] - a); b += k2 * (mix[i] - b); const j = Math.floor((at + i) / hop), lo = a, mi = b - a, hi = mix[i] - b; E0[j] += lo * lo; E1[j] += mi * mi; E2[j] += hi * hi; }
     }
     // How much louder each band gets within 15 ms, on a scale of loudness; beside what is usual around there.
     const on = new Float32Array(T), low = new Float32Array(T);
@@ -201,6 +202,7 @@
     if (known) P = known.P * FPS; else for (let l = Math.round(60 / 185 * FPS); l <= 60 / 70 * FPS; l++) { const v = (AC(l) + 0.6 * AC(2 * l) + 0.4 * AC(4 * l)) * Math.exp(-0.5 * (Math.log2(l / FPS / 0.5) / 0.7) ** 2); if (v > top) { top = v; P = l; } }
     // Finer, from many beats on.
     if (!known) { let best = -Infinity, f = P; for (let q = P - 1; q <= P + 1; q += 0.05) { const v = AC(Math.round(8 * q)) + AC(Math.round(16 * q)); if (v > best) { best = v; f = q; } } P = f; }
+    if (tempo) return { P: P / FPS };
     // The best row of beats that ends at each moment.
     const S = new Float32Array(T), from = new Int32Array(T).fill(-1), l0 = Math.round(P * 0.7), l1 = Math.round(P * 1.4), cost = new Float32Array(l1 + 1); for (let l = l0; l <= l1; l++) cost[l] = 300 * Math.log(l / P) ** 2;
     const sm = new Float32Array(T); for (let i = 2; i < T - 2; i++) sm[i] = (on[i - 2] + 2 * on[i - 1] + 3 * on[i] + 2 * on[i + 1] + on[i + 2]) / 9;
@@ -256,7 +258,7 @@
     m = Object.assign({}, m, { kicks: { at: t.map((v) => v * 1000), by: x.by } });          // for follow()
     // How well they sit at one place of a beat of P seconds, and which.
     const fold = (P) => { let best = { v: 0 }, sum = 0; for (const g of x.by) sum += g; for (const c of t) { let w = 0, y = 0; t.forEach((u, i) => { const q = (u - c) / P, d = (q - Math.round(q)) * P; if (Math.abs(d) < 0.012) { w += x.by[i]; y += x.by[i] * d; } }); if (w / sum > best.v) best = { v: w / sum, at: c + y / w, P }; } return best; };
-    const paces = [m.bIn, m.bOut].filter(Boolean).map((g) => g.P); if (!paces.length) { const f = 60 / follow(all, m).P; for (const k of [1, 2, 0.5]) { const w = Math.round(f * k); if (w >= 90 && w <= 180 && Math.abs(w / f / k - 1) < 0.004) paces.push(60 / w); } }
+    const paces = [m.bIn, m.bOut].filter(Boolean).map((g) => g.P); if (!paces.length) { const f = 60 / follow(all, m, true).P; for (const k of [1, 2, 0.5]) { const w = Math.round(f * k); if (w >= 90 && w <= 180 && Math.abs(w / f / k - 1) < 0.004) paces.push(60 / w); } }
     const d = paces.map(fold).sort((p, q) => q.v - p.v)[0]; if (!d || d.v < 0.4) return m;
     // Bar one is where the sound as a whole says, on the nearest beat; else the first of these kicks.
     const { P, at } = d, near = (b) => b && Math.abs(b.P / P - 1) < 5e-4, edge = near(m.bIn) ? at + Math.round((m.bIn.edge - at) / P) * P : at + Math.round((t[0] - at) / P) * P, z = m.bOut;
@@ -316,25 +318,17 @@
   function placed(base, info, stems, o) {
     if (!Number.isInteger(o.move)) return place(base, info, stems, { avoid: o.avoid, from: o.from, soon: o.soon });
     if (o.tune === 'key') return { move: o.move, cells: null };
-    // more: as many seconds of the song were there before; `more` back: the bar from which there is something new.
-    const more = o.more > 0 ? Math.max(0, Math.floor(barOf(info.beat, o.more) / nearest(base.beat, info.beat).f / 4) * 4 + o.move) : null, p = place(base, info, stems, { at: o.move, more });
-    if (more !== null) return Object.assign(p, { more, tune: Number.isInteger(o.tune) ? o.tune : p.tune }); return Object.assign(p, { cells: null, tune: Number.isInteger(o.tune) ? o.tune : p.tune });
+    const p = place(base, info, stems, { at: o.move });
+    return Object.assign(p, { cells: null, tune: Number.isInteger(o.tune) ? o.tune : p.tune });
   }
 
-  const api = { placed, measured, asDrums, kicked, WAVE_RATE, PHRASE, look, follow, barTime, barOf, audible, nearest, place, layer, waveOfPair, MAX_STRETCH, facts, Ear, mash, fit, shorten, steady, shiftFor, stretch, resample };
-  if (node) module.exports = api;
-  else if (!worker) root.SSDJMash = api;
-  else root.onmessage = ({ data: d }) => {
+  const api = { placed, measured, asDrums, kicked, waveOf, WAVE_RATE, PHRASE, look, follow, barTime, barOf, audible, nearest, place, layer, waveOfPair, MAX_STRETCH, facts, Ear, mash, fit, shorten, steady, shiftFor, stretch, resample };
+  if (node) module.exports = api; else root.SSDJMash = api;
+  if (worker) root.onmessage = ({ data: d }) => {
     if (d.op === 'measure') {                      // from the drums' two ends
       const read = (ch, from, n, out) => { const late = from >= d.end && d.end > 0, x = (late ? d.tail : d.head)[ch - 2], a = from - (late ? d.end : 0); for (let i = 0; i < n; i++) out[i] = x[a + i] || 0; };
       root.postMessage({ ok: M.measure({ rate: d.rate, frames: d.frames, read }, {}) });
     } else if (d.op === 'rank') { root.postMessage({ ok: T.rank(d.base, d.guests, nearest) });
-    } else if (d.op === 'beat') {                   // of a song that is not split: measured() and its beat
-      try {
-        const { st, rate, frames } = d.src, all = { rate, frames, read(ch, from, n, out) { out.fill(0, 0, n); if (ch >> 1 !== 5) return; const x = st[5][ch & 1], a = Math.max(0, from), b = Math.min(x.length, from + n); if (b > a) out.set(x.subarray(a, b), a - from); } };
-        const k = d.kick, kick = k && { from: k.from, rate: k.rate, frames: k.frames, read(ch, from, n, out) { out.fill(0, 0, n); const x = ch & 1 ? k.R : k.L, a = Math.max(0, from), b = Math.min(x.length, from + n); if (b > a) out.set(x.subarray(a, b), a - from); } };
-        const m = measured(all, {}, kick), s = steady(m); root.postMessage({ ok: { m, beat: s ? { P: s.P, edge: s.edge } : follow(asDrums(all), m) } });
-      } catch (e) { root.postMessage({ no: e.message }); }
     } else if (d.op === 'look' || d.op === 'layer') {        // a whole song's stems: st[i] = [L, R] or null
       try {
         const { st, rate, frames } = d.src, src = { rate, frames, read(ch, from, n, out) { out.fill(0, 0, n); const s = st[ch >> 1]; if (!s) return; const x = s[ch & 1], a = Math.max(0, from), b = Math.min(x.length, from + n); if (b > a) out.set(x.subarray(a, b), a - from); } };
