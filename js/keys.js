@@ -98,7 +98,7 @@
     return { root: best.root, minor: best.minor, confidence: Math.max(0, Math.min(1, (best.score - next.score) / 0.15)) };
   }
 
-  const api = { Chroma, keyOf, SIZE };
+  const api = { Chroma, keyOf, fft, SIZE };
   if (typeof self !== 'undefined') self.SSKeys = api;      // the page, or the worker djmash.js
   if (typeof module !== 'undefined') module.exports = api;
 })();

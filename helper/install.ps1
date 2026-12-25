@@ -82,7 +82,7 @@ Say 'Splits songs into stems on this PC for the SpatialStage web app.'
 Say "Installs into: $Root"
 
 if (-not [Environment]::Is64BitOperatingSystem) { Fail 'SpatialStage Helper needs 64-bit Windows.' }
-foreach ($f in 'spatialstage_helper.py', 'separate_worker.py', 'drums_worker.py', 'live_separate.py', 'uninstall.ps1') {
+foreach ($f in 'spatialstage_helper.py', 'separate_worker.py', 'drums_worker.py', 'live_separate.py', 'quick_separate.py', 'uninstall.ps1') {
     if (-not (Test-Path (Join-Path $Here $f))) { Fail "$f is missing next to install.ps1 - extract the whole zip first, then run the installer from the extracted folder." }
 }
 
@@ -175,7 +175,7 @@ try {
 
     # --- the helper -----------------------------------------------------
     Step 'Installing the helper'
-    foreach ($f in 'spatialstage_helper.py', 'separate_worker.py', 'drums_worker.py', 'live_separate.py', 'uninstall.ps1') {
+    foreach ($f in 'spatialstage_helper.py', 'separate_worker.py', 'drums_worker.py', 'live_separate.py', 'quick_separate.py', 'uninstall.ps1') {
         Copy-Item (Join-Path $Here $f) (Join-Path $Root "app\$f") -Force
     }
     $launcher = Join-Path $Root 'Start SpatialStage Helper.bat'

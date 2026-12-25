@@ -99,6 +99,17 @@
     installLive: () => json('/live/install', { method: 'POST' }, 15000),
     get liveUrl() { return BASE.replace('http', 'ws') + '/live/stream'; },
 
+    // Helper 1.5+ ("quick"): stems out of a song in a few seconds, for the Decks (js/music.js).
+    // quick(id): { state, beat (where its half minute of drums starts, s; null: not yet), done, total (s), error }
+    startQuick: (wav, stems) => json('/quick?stems=' + (stems.join(',') || '-'), { method: 'POST', headers: { 'Content-Type': 'audio/wav' }, body: wav }, 120000),
+    quick: (id) => json('/quick/' + id),
+    // Frames a to b of a stem (or of 'beat'), as [L, R].
+    async quickSound(id, stem, a, b) {
+      const r = await call('/quick/' + id + '/' + stem + '?from=' + a + '&to=' + b, {}, 60000); if (!r.ok) throw new Error('the helper has not separated it');
+      const x = new Int16Array(await r.arrayBuffer()), n = x.length >> 1, L = new Float32Array(n), R = new Float32Array(n); for (let i = 0; i < n; i++) { L[i] = x[2 * i] / 32768; R[i] = x[2 * i + 1] / 32768; } return [L, R];
+    },
+    dropQuick: (id) => json('/quick/' + id, { method: 'DELETE' }),
+
     // The helper's cache key: a hash of the file's bytes, so a song is
     // recognised as already split however it is named or wherever it
     // comes from. crypto.subtle only exists on https / localhost / file

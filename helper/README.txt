@@ -55,6 +55,10 @@ under a minute) and the page plays it. Up to 30 minutes; live streams are
 left out. The last few downloads are kept in the "online" folder. Only
 download what you have the right to use.
 
+Songs on the Decks (helper 1.5): a song that was never split can be dragged
+onto a stem in the page's Decks. The helper takes the chosen part out of it
+in a few seconds, with the separator of Live separate (set that up once).
+
 Live separate (helper 1.4): splits a browser tab, a sound input or a link
 into vocals, drums, bass and other WHILE it plays, about 0.17 seconds
 behind. (1.4.1: each part is rebuilt from the sound itself, so the
@@ -80,6 +84,7 @@ spatialstage_helper.py   the helper: a small web server on 127.0.0.1:47800
 separate_worker.py       runs Demucs on one song
 drums_worker.py          splits a song's drums into kit parts (MDX23C DrumSep)
 live_separate.py         separates sound while it plays (StemgenRT)
+quick_separate.py        takes stems out of a song for the Decks (same model)
 uninstall.ps1            the uninstaller
 
 Demucs is by Meta AI Research (MIT licence): https://github.com/adefossez/demucs

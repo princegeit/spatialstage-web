@@ -9,11 +9,16 @@
 //   library()        async: decks.js library()         songs()      [{ name, title, duration }] in the list's order
 //   now()            { name, title, playing, position, duration }
 //   play() prev() next() seek(sec) load(name)          colours      [stem 1's, stem 2's]
+//   mutes            { of: stem, is(stem), set(stem, on), deck: [stem, stem] }: the page's own mutes; of(): the stems the song has
+//   music            songs of this PC's folders that are not split: list({ q, from, count }) async: { folders, scanning, all, total, songs: [{ name, title, folder }], local,
+//                    ask (a folder that may be opened again) }; add(path), remove(folder); browse(path) async: { path, parent, folders: [{ name, path }], songs }, or
+//                    instead of it pick() and again(): the browser asks. win.musicChanged(): there is something new
 //   changed()        win.busy may have changed: a deck is heard, or no longer
 (function () {
   'use strict';
   const RATE = 150, TILE = 1500, TALL = 120, PHRASE = 8, STEMS = ['vocals', 'drums', 'bass', 'guitar', 'piano', 'other'];
   const NAME = { vocals: 'Vocals', drums: 'Drums', bass: 'Bass', guitar: 'Guitar', piano: 'Piano', other: 'Melody' };
+  const ALL = STEMS.length, RAW = /^music:/, ROWS = 200, SPLITS = ['vocals', 'drums', 'bass', 'other'];
   const ZOOMS = [25, 40, 65, 100, 160, 250];           // pixels a second
   const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
   // Bars of the song: evenly spaced, or (beat.at) where its beat was followed.
@@ -33,7 +38,7 @@
   #app.decking > .panel:not(#deckCol):not(#sideCol) { display: none; }
   #app > #deckCol > .dk { flex: 1 1 auto; }
   .dk { --line: rgba(255,255,255,0.12); color-scheme: dark; display: grid; gap: 10px 14px; min-height: 0; text-align: left; font-size: 0.8rem; color: #ddd;
-        grid-template: "head head head" auto "wave wave wave" minmax(210px, 1fr) "map map map" auto "d0 d1 lib" minmax(250px, 1.25fr) / minmax(230px, 1fr) minmax(230px, 1fr) minmax(330px, 1.35fr); }
+        grid-template: "head head head" auto "wave wave wave" minmax(210px, 1fr) "map map map" auto "mute mute mute" auto "d0 d1 lib" minmax(250px, 1.25fr) / minmax(230px, 1fr) minmax(230px, 1fr) minmax(330px, 1.35fr); }
   .dk [hidden] { display: none !important; }
   .dk button, .dk input { font-family: inherit; } .dk button { cursor: pointer; touch-action: manipulation; }
   .dk svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.9; display: block; }
@@ -73,7 +78,7 @@
   .dk-s { display: grid; grid-template-columns: minmax(0, 1fr) 46px 36px 44px 40px auto; align-items: center; gap: 6px; border-radius: 7px; padding: 2px 4px 2px 0; font-variant-numeric: tabular-nums; color: #aaa; }
   .dk-s:hover { background: rgba(255,255,255,0.07); } .dk-s.on { background: rgba(0,255,136,0.13); } .dk-s.on .n { color: #0f8; font-weight: 700; }
   .dk-s .n { border: 0; background: none; color: #eee; text-align: left; padding: 0 0 0 8px; min-height: 34px; font-size: 0.82rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .dk-s > span { text-align: right; font-size: 0.74rem; } .dk-s .fit { color: #0f8; } .dk-s .fit.mid { color: #cc6; }
+  .dk-s > span { text-align: right; font-size: 0.74rem; } .dk-s .fit, .dk-s .near { color: #0f8; } .dk-s .fit.mid { color: #cc6; }
   .dk-s div { display: flex; gap: 4px; } .dk-s div button { width: 32px; height: 28px; border-radius: 6px; border: 1px solid var(--c); background: none; color: var(--c); font-weight: 700; font-size: 0.75rem; } .dk-s div button.in { background: var(--c); color: #111; } .dk-s div button:disabled { opacity: 0.25; cursor: default; }
   .dk-s.top { font-size: 0.7rem; color: #888; padding: 0 4px 4px 0; flex: none; margin: 0 6px; } .dk-s.top:hover { background: none; } .dk-s.top b { font-weight: 500; padding-left: 8px; } .dk-s.top div { width: 68px; font-size: 0.7rem; }
   .dk-r { border: 1px solid var(--line); border-radius: 9px; padding: 9px 10px; margin-top: 6px; display: flex; flex-direction: column; gap: 6px; } .dk-r.on { border-color: #0f8; } .dk-r b { color: #fff; overflow-wrap: anywhere; } .dk-r p { font-size: 0.74rem; overflow-wrap: anywhere; }
@@ -82,10 +87,17 @@
   .dk-ghost { position: fixed; z-index: 9999; left: 0; top: 0; max-width: 300px; padding: 8px 12px; border-radius: 8px; background: #0f8; color: #111; font-weight: 700; font-size: 0.82rem; pointer-events: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; box-shadow: 0 6px 20px rgba(0,0,0,0.5); }
   .dk-drops { position: fixed; z-index: 9998; left: 8px; right: 8px; top: 8px; display: grid; grid-template-columns: 1fr 1fr; gap: 8px; pointer-events: none; } .dk-drops div { height: 84px; display: grid; place-items: center; border: 2px dashed var(--c); border-radius: 10px; background: #17171b; color: var(--c); font-weight: 800; } .dk-drops.tap { pointer-events: auto; } .dk-drops.tap div { padding: 0 8px; text-align: center; font-size: 0.82rem; cursor: pointer; }
   .dk-empty { padding: 14px 8px; }
+  .dk-chip:disabled { opacity: 0.3; cursor: default; } .dk-chip.all { border-style: dashed; } .dk-chip.all[aria-pressed=true] { border-style: solid; }
+  .dk-mutes { grid-area: mute; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; } .dk-mutes > span { color: #aaa; font-size: 0.75rem; margin-right: 2px; }
+  .dk-mute { height: 32px; padding: 0 12px; border-radius: 8px; border: 1px solid rgba(255,255,255,0.2); background: none; color: #ddd; font-size: 0.75rem; } .dk-mute[aria-pressed=true] { background: rgba(255,60,60,0.22); border-color: #f55; color: #f99; font-weight: 700; } .dk-row .dk-mute { height: 38px; }
+  .dk-deck .say { color: #fc9; } .dk p.dk-err { color: #fb7; } .dk-deck .lbl { font-size: 0.72rem; color: #999; margin: 0 0 -4px; }
+  .dk-s.raw { grid-template-columns: minmax(0, 1fr) auto; } .dk-f { position: sticky; top: 0; background: #17171b; padding: 7px 8px 5px; font-size: 0.72rem; font-weight: 700; color: #aaa !important; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .dk-folders { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 0 8px 8px; flex: none; } .dk-folders .f { display: flex; align-items: center; gap: 2px; max-width: 100%; padding-left: 10px; border-radius: 8px; background: rgba(255,255,255,0.08); font-size: 0.74rem; color: #ddd; } .dk-folders .f b { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .dk-folders .f button { width: 28px; height: 28px; border: 0; background: none; color: #aaa; } .dk-folders p { flex: 1 0 100%; font-size: 0.72rem; }
+  .dk-dir { display: block; width: 100%; min-height: 36px; border: 0; border-radius: 7px; background: none; color: #eee; text-align: left; padding: 6px 10px; font-size: 0.82rem; overflow-wrap: anywhere; } .dk-dir:hover { background: rgba(255,255,255,0.08); } .dk-more { width: 100%; margin-top: 6px; }
   @media (max-width: 1100px) { #app > #deckCol { height: auto; overflow: visible; }
-    .dk { grid-template: "head head" auto "wave wave" 250px "map map" auto "d0 d1" auto "lib lib" auto / minmax(0, 1fr) minmax(0, 1fr); } .dk-deck { overflow: visible; } .dk-lib { height: 480px; } }
-  @media (max-width: 620px) { #app > #deckCol { padding: 8px; } .dk { grid-template: "head" auto "wave" 220px "map" auto "d0" auto "d1" auto "lib" auto / minmax(0, 1fr); }
-    .dk-s { grid-template-columns: minmax(0, 1fr) 38px 32px 38px auto; } .dk-s > .len { display: none; } .dk-b, .dk-chip { height: 36px; } .dk input[type=text], .dk input[type=search] { font-size: 16px; height: 40px; } }`;
+    .dk { grid-template: "head head" auto "wave wave" 250px "map map" auto "mute mute" auto "d0 d1" auto "lib lib" auto / minmax(0, 1fr) minmax(0, 1fr); } .dk-deck { overflow: visible; } .dk-lib { height: 480px; } }
+  @media (max-width: 620px) { #app > #deckCol { padding: 8px; } .dk { grid-template: "head" auto "wave" 220px "map" auto "mute" auto "d0" auto "d1" auto "lib" auto / minmax(0, 1fr); }
+    .dk-s { grid-template-columns: minmax(0, 1fr) 38px 32px 38px auto; } .dk-s > .len { display: none; } .dk-b, .dk-chip, .dk-mute { height: 36px; } .dk input[type=text], .dk input[type=search] { font-size: 16px; height: 40px; } }`;
 
   function h(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; }
   function button(cls, text, fn, title) { const b = h('button', cls, text); b.type = 'button'; if (title) b.title = title; b.addEventListener('click', fn); return b; }
@@ -154,45 +166,56 @@
       this.mapBox = h('div', 'dk-map'); this.map = h('canvas'); this.map.setAttribute('role', 'img'); this.map.setAttribute('aria-label', 'The whole song, and where Stem 1 and Stem 2 are heard'); this.mapBox.append(this.map); this.mapBox.title = 'The whole song: tap the waveform to go there; tap or drag the blocks to choose where Stem 1 and Stem 2 are heard.';
       this._blocks();
 
+      this.muteRow = h('div', 'dk-mutes'); this.muteBtns = []; this.muteRow.append(h('span', '', 'Mute in the song')); if (page.mutes) root.append(this.muteRow);
+      const mute = (stem, text, what) => { const b = button('dk-mute', text, () => { page.mutes.set(stem, !page.mutes.is(stem)); this._mutes(); }, 'Mute ' + what); b.setAttribute('aria-label', 'Mute ' + what); this.muteBtns.push([b, stem, text]); return b; };
+      for (const s of STEMS) this.muteRow.append(mute(s, NAME[s], `the song’s ${NAME[s].toLowerCase()}`)); this._muter = mute;
       this.dk = [0, 1].map((k) => this._deck(k, send));
 
       const lib = h('div', 'dk-lib'), tabs = h('div', 'dk-tabs'); tabs.setAttribute('role', 'tablist'); this.tabs = {};
-      for (const [id, text] of [['songs', 'Playlist'], ['saved', 'Saved remixes']]) { const t = this.tabs[id] = button('', text, () => { this.tab = id; this._library(true); }); t.setAttribute('role', 'tab'); tabs.append(t); }
-      this.findRow = h('div', 'dk-find'); this.find = h('input'); this.find.type = 'search'; this.find.placeholder = 'Find a song'; this.find.setAttribute('aria-label', 'Find a song'); this.find.addEventListener('input', () => this._library(true));
+      for (const [id, text] of [['songs', 'Playlist'], ...(page.music ? [['music', 'Music folder']] : []), ['saved', 'Saved remixes']]) { const t = this.tabs[id] = button('', text, () => { this.tab = id; this._library(true); }); t.setAttribute('role', 'tab'); tabs.append(t); }
+      this.findRow = h('div', 'dk-find'); this.find = h('input'); this.find.type = 'search'; this.find.placeholder = 'Find a song'; this.find.setAttribute('aria-label', 'Find a song'); this.find.addEventListener('input', () => { if (this.tab !== 'music') return this._library(true); clearTimeout(this.findSoon); this.findSoon = setTimeout(() => this._ask(), 160); });
       this.bestBtn = button('dk-chip', 'Best fit first', () => { this.best = !this.best; setPref('best', this.best); this._library(true); }, 'Sort by how well a song goes with the one that plays'); this.bestBtn.style.setProperty('--c', '#0f8'); this.findRow.append(this.find, this.bestBtn);
       this.topRow = h('div', 'dk-s top'); this.topRow.append(h('b', '', 'Song'), h('span', '', 'BPM'), h('span', '', 'Key'), h('span', '', 'Fit'), h('span', 'len', 'Length'), h('div', '', 'To stem'));
-      this.listEl = h('div', 'dk-list'); lib.append(tabs, this.findRow, this.topRow, this.listEl); this._carrying();
-      root.append(head, this.waveBox, this.mapBox, this.dk[0].el, this.dk[1].el, lib);
+      this.listEl = h('div', 'dk-list'); this.folderRow = h('div', 'dk-folders'); this.folderRow.hidden = true; lib.append(tabs, this.findRow, this.folderRow, this.topRow, this.listEl); this._carrying();
+      root.append(head, this.waveBox, this.mapBox, this.muteRow, this.dk[0].el, this.dk[1].el, lib);
     }
 
     _deck(k, send) {
       const el = h('section', 'dk-deck'), d = { el }; el.style.gridArea = 'd' + k; el.style.setProperty('--c', this.page.colours[k]); el.setAttribute('aria-label', 'Stem ' + (k + 1));
-      const top = h('h3', '', 'Stem ' + (k + 1)); d.state = h('span'); top.append(d.state); d.title = h('div', 't'); d.why = h('p'); d.err = h('p', 'err');
+      const top = h('h3', '', 'Stem ' + (k + 1)); d.state = h('span'); top.append(d.state); d.title = h('div', 't'); d.why = h('p'); d.err = h('p', 'err'); d.say = h('p', 'say'); d.say.setAttribute('aria-live', 'polite');
       const chips = h('div', 'dk-row'); d.chips = {};
-      for (const s of STEMS) chips.append(d.chips[s] = button('dk-chip', NAME[s], () => { const now = this.view.decks[k].stems, next = now.includes(s) ? now.filter((x) => x !== s) : [...now, s]; if (next.length) send({ deck: k, stems: next }); }));
-      const go = h('div', 'dk-row'); d.go = button('dk-go', 'Bring in', () => send({ deck: k, bring: !this.view.decks[k].heard })); go.append(d.go, d.next = button('dk-b', 'Another', () => send({ deck: k, next: true }), 'Take stems of another fitting song'), d.clear = button('dk-b', 'Clear', () => send({ deck: k, clear: true }), 'Take these stems off'));
+      for (const s of STEMS) chips.append(d.chips[s] = button('dk-chip', NAME[s], () => { const now = this._lit(k), next = now.length === ALL ? [s] : now.includes(s) ? now.filter((x) => x !== s) : [...now, s]; this._choose(k, next); }));
+      chips.append(d.all = button('dk-chip all', 'Whole song', () => this._choose(k, this._lit(k).length === ALL ? [] : STEMS.slice()), 'The song as it is, not single stems of it')); d.lbl = h('p', 'lbl');
+      const go = h('div', 'dk-row'); d.go = button('dk-go', 'Bring in', () => send({ deck: k, bring: !this.view.decks[k].heard })); go.append(d.go, ...(this.page.mutes ? [this._muter(this.page.mutes.deck[k], 'Mute', 'Stem ' + (k + 1))] : []), d.next = button('dk-b', 'Another', () => send({ deck: k, next: true }), 'Take stems of another fitting song'), d.clear = button('dk-b', 'Clear', () => send({ deck: k, clear: true }), 'Take these stems off'));
       const shift = h('div', 'dk-row'); d.shift = [[-8, '← 8'], [-1, '← 1'], [1, '1 →'], [8, '8 →']].map(([n, t]) => button('dk-b', t, () => send({ deck: k, shift: n }), `Move them ${Math.abs(n)} ${Math.abs(n) === 1 ? 'bar' : 'bars'} ${n < 0 ? 'earlier' : 'later'}`)); shift.append(h('span', '', 'Move by bars'), ...d.shift);
       const gain = h('div', 'dk-row'); d.gain = h('input'); d.gain.type = 'range'; d.gain.min = 0; d.gain.max = 1.5; d.gain.step = 0.05; d.gain.setAttribute('aria-label', 'Volume of Stem ' + (k + 1)); d.gain.addEventListener('input', () => { set(d.vol, Math.round(d.gain.value * 100) + '%'); send({ deck: k, gain: Number(d.gain.value) }); }); d.vol = h('output'); gain.append(h('span', '', 'Volume'), d.gain, d.vol);
       const duck = h('div', 'dk-row'), l = h('label'); d.duck = h('input'); d.duck.type = 'checkbox'; d.duck.addEventListener('change', () => send({ deck: k, duck: d.duck.checked })); l.append(d.duck, d.duckText = h('span')); duck.append(l);
-      d.work = h('div'); d.work.style.display = 'contents'; d.work.append(chips, go, shift, gain, duck);
-      d.fitsHead = h('p', '', 'Also fits'); d.fits = h('div', 'dk-fits'); el.append(top, d.title, d.why, d.err, d.work, d.fitsHead, d.fits); d.k = k; return d;
+      d.work = h('div'); d.work.style.display = 'contents'; d.work.append(go, shift, gain, duck);
+      d.fitsHead = h('p', '', 'Also fits'); d.fits = h('div', 'dk-fits'); el.append(top, d.title, d.why, d.say, d.err, d.lbl, chips, d.work, d.fitsHead, d.fits); d.k = k; return d;
     }
+
+    // The stems that are lit on a deck: those it has, or, empty, those the next song is to bring.
+    _lit(k) { const x = this.view.decks[k]; return x.name ? x.stems : x.want; }
+    _choose(k, stems) { const x = this.view.decks[k]; if (!x.name) this.page.send({ deck: k, want: stems }); else if (stems.length) this.page.send({ deck: k, stems }); }
+    // As the page's own mute buttons say, which may change by themselves.
+    _mutes() { const m = this.page.mutes; if (!m) return; const has = m.of(); for (const [b, stem, text] of this.muteBtns) { const on = String(!!m.is(stem)), gone = STEMS.includes(stem) && !has.includes(stem); if (b.getAttribute('aria-pressed') !== on) { b.setAttribute('aria-pressed', on); set(b, on === 'true' ? (text === 'Mute' ? 'Muted' : text + ' muted') : text); } if (b.hidden !== gone) b.hidden = gone; } }
 
     /* ---- what is written ---- */
 
     _paint() {
       const v = this.view, now = this._now(); if (!v) return;
       this.onSw.setAttribute('aria-checked', String(v.on)); this.autoSw.setAttribute('aria-checked', String(v.auto)); this.autoSw.disabled = !v.on; this.saveBtn.disabled = !v.canSave;
-      set(this.titleEl, now.title || 'No song'); set(this.bpmEl, v.beat ? (60 / v.beat.P).toFixed(1) + ' BPM' : '–'); set(this.keyEl, v.key ? 'Key ' + v.key : '');
-      const say = !v.on ? 'The Decks are off: songs play as they are. Switch them on to mix other songs’ stems in.' : v.replaying ? 'Preparing your remix. It starts by itself in a moment.' : v.why || (v.state === 'look' ? 'Looking at this song: its beat, key and waveform…' : !v.song ? 'Pick a song from the playlist and press play.' : '');
+      set(this.titleEl, now.title || 'No song'); set(this.bpmEl, v.beat ? (60 / v.beat.P).toFixed(1) + ' BPM' : '–'); set(this.keyEl, v.key ? `Key ${v.camelot || ''} (${v.key})` : '');
+      const say = v.note ? v.note : !v.on ? 'The Decks are off: songs play as they are. Switch them on to mix other songs’ stems in.' : v.replaying ? 'Preparing your remix. It starts by itself in a moment.' : v.why || (v.state === 'look' ? 'Looking at this song: its beat, key and waveform…' : !v.song ? 'Pick a song from the playlist and press play.' : '');
       set(this.sayEl, say); this.sayEl.hidden = !say;
       this.dk.forEach((d, k) => {
         const x = v.decks[k], there = !!x.name, ready = x.state === 'ready';
         d.el.classList.toggle('on', x.heard); set(d.state, x.state === 'work' ? 'Preparing…' : x.busyWith ? 'Next: preparing…' : x.heard ? 'Playing' : ready ? 'Waiting' : '');
-        set(d.title, there ? x.title : 'Nothing here'); set(d.why, there ? x.why : !x.error ? 'Drag any song here from the playlist, or press 1 / 2 beside it.' : ''); d.why.hidden = !d.why.textContent; set(d.err, x.error || ''); d.err.hidden = !x.error;
-        d.work.hidden = !there || (x.state === 'work' && !x.stems.length); for (const s of STEMS) d.chips[s].setAttribute('aria-pressed', String(x.stems.includes(s)));
+        set(d.title, there ? x.title : 'Nothing here'); set(d.why, there ? x.why : !x.error ? 'Drag any song here, or press 1 / 2 beside it.' : ''); d.why.hidden = !d.why.textContent; set(d.err, x.error || ''); d.err.hidden = !x.error; set(d.say, x.say || ''); d.say.hidden = !x.say;
+        const lit = this._lit(k), whole = lit.length === ALL; set(d.lbl, there ? 'What plays of it' : lit.length ? 'A song put here brings' : 'Choose what a song brings here, or leave it: what fits best, or all of an unsplit song'); d.all.setAttribute('aria-pressed', String(whole));
+        d.work.hidden = !there || (x.state === 'work' && !x.stems.length); for (const s of STEMS) { const c = d.chips[s], no = x.raw && !SPLITS.includes(s); c.setAttribute('aria-pressed', String(!whole && lit.includes(s))); c.disabled = no; c.title = no ? 'Only from a song that was split' : x.raw && s === 'other' ? 'Everything but the voice, drums and bass' : ''; }
         set(d.go, x.heard ? 'Take out' : 'Bring in'); d.go.classList.toggle('out', x.heard); d.go.disabled = !ready; d.shift.forEach((b) => { b.disabled = !ready; });
-        if (!window.SSUI || !SSUI.beingTouched(d.gain)) { d.gain.value = x.gain; set(d.vol, Math.round(x.gain * 100) + '%'); } d.duck.checked = x.duck; set(d.duckText, `Mute the song’s own ${x.stems.map((s) => NAME[s].toLowerCase()).join(' and ')} meanwhile`);
+        if (!window.SSUI || !SSUI.beingTouched(d.gain)) { d.gain.value = x.gain; set(d.vol, Math.round(x.gain * 100) + '%'); } d.duck.checked = x.duck; set(d.duckText, whole ? 'Mute the song meanwhile' : `Mute the song’s own ${x.stems.map((s) => NAME[s].toLowerCase()).join(' and ')} meanwhile`);
         const fits = x.matches.filter((m) => m.name !== x.name).slice(0, 6), sig = JSON.stringify(fits); d.fitsHead.hidden = !fits.length;
         if (sig !== d.sig) { d.sig = sig; d.fits.textContent = ''; for (const m of fits) { const b = button('', m.title, () => this.page.send({ deck: k, from: m.name, stems: m.stems })); b.carried = { name: m.name, title: m.title, stems: m.stems }; b.append(h('small', '', m.stems.map((s) => NAME[s]).join(' + ') + (m.why ? ' · ' + m.why : ''))); d.fits.append(b); } }
       });
@@ -202,15 +225,15 @@
     }
 
     _library(force) {
-      const v = this.view, songs = this.page.songs(), now = this._now(), saved = this.tab === 'saved'; if (!v) return;
+      const v = this.view, songs = this.page.songs(), now = this._now(), saved = this.tab === 'saved', raw = this.tab === 'music'; if (!v) return;
       for (const id in this.tabs) this.tabs[id].setAttribute('aria-selected', String(id === this.tab));
-      set(this.tabs.songs, `Playlist (${songs.length})`); set(this.tabs.saved, `Saved remixes (${v.remixes.length})`); this.findRow.hidden = this.topRow.hidden = saved; this.bestBtn.setAttribute('aria-pressed', String(this.best));
-      const sig = saved ? JSON.stringify([v.remixes, v.remix, v.replaying, v.canSave, v.set]) : JSON.stringify([songs, now.name, this.lib, v.decks.map((d) => d.name), v.state]);
+      set(this.tabs.songs, `Playlist (${songs.length})`); set(this.tabs.saved, `Saved remixes (${v.remixes.length})`); this.findRow.hidden = saved || !!(raw && this.at); this.topRow.hidden = saved || raw; this.folderRow.hidden = !raw; this.bestBtn.hidden = raw; if (raw && !this.mus) this._ask(); this.bestBtn.setAttribute('aria-pressed', String(this.best));
+      const sig = raw ? JSON.stringify(['music', this.musN, this.at, now.title, v.decks.map((d) => d.name)]) : saved ? JSON.stringify([v.remixes, v.remix, v.replaying, v.canSave, v.set]) : JSON.stringify([songs, now.name, this.lib, v.decks.map((d) => d.name), v.state]);
       if (this.renaming && !force) return; if ((sig === this.listSig || this.carry) && !force) return; this.listSig = sig; this.renaming = null;
       const at = this.listEl.scrollTop, had = this.listWas; this.listEl.textContent = ''; this.listWas = this.tab;
-      if (saved) this._saved(v); else this._songs(v, songs, now);
+      if (raw) this._music(v, now); else if (saved) this._saved(v); else this._songs(v, songs, now);
       if (had === this.tab) this.listEl.scrollTop = at;
-      if (!saved && this.shownSong !== now.name) { this.shownSong = now.name; const on = this.listEl.querySelector('.on'); if (on && !this.find.value) this.listEl.scrollTop = on.offsetTop - this.listEl.offsetTop - 60; }
+      if (!saved && !raw && this.shownSong !== now.name) { this.shownSong = now.name; const on = this.listEl.querySelector('.on'); if (on && !this.find.value) this.listEl.scrollTop = on.offsetTop - this.listEl.offsetTop - 60; }
     }
     _songs(v, songs, now) {
       const q = this.find.value.trim().toLowerCase(), f = (s) => this.lib[s.name] || {}; let list = songs.filter((s) => !q || s.title.toLowerCase().includes(q));
@@ -219,11 +242,45 @@
       for (const s of list) {
         const i = f(s), on = s.name === now.name, row = h('div', 'dk-s' + (on ? ' on' : '')), n = button('n', s.title, () => this.page.load(s.name), 'Play ' + s.title), send = h('div'); if (on) n.setAttribute('aria-current', 'true');
         const fit = typeof i.fit === 'number' ? h('span', 'fit' + (i.fit < 0.6 ? ' mid' : ''), Math.round(i.fit * 100) + '%') : h('span', '', '');
+        if (i.how) fit.title = i.how; const key = h('span', i.near && !on ? 'near' : '', i.camelot || ''); if (i.key) key.title = i.key + (i.near && !on ? ': goes with the key of the song that plays' : '');
         for (const k of [0, 1]) { const b = button(v.decks[k].name === s.name ? 'in' : '', String(k + 1), () => this.page.send({ deck: k, from: s.name }), `Put stems of this song on Stem ${k + 1}`); b.setAttribute('aria-label', `${s.title} to Stem ${k + 1}`); b.style.setProperty('--c', this.page.colours[k]); send.append(b); }
         row.carried = { name: s.name, title: s.title };
-        row.append(n, h('span', '', i.bpm ? String(Math.round(i.bpm)) : ''), h('span', '', i.key || ''), fit, h('span', 'len', s.duration ? clock(s.duration) : ''), send); box.append(row);
+        row.append(n, h('span', '', i.bpm ? String(Math.round(i.bpm)) : ''), key, fit, h('span', 'len', s.duration ? clock(s.duration) : ''), send); box.append(row);
       }
       if (!list.length) box.append(h('p', 'dk-empty', songs.length ? 'No song by that name.' : 'No songs yet.'));
+      this.listEl.append(box);
+    }
+    /* ---- songs that are not split, out of folders of this PC ---- */
+
+    async _ask(more) {
+      const q = this.find.value.trim(), n = this.musAsk = (this.musAsk || 0) + 1, had = more && this.mus ? this.mus.songs : []; if (!this.mus) this.mus = { folders: [], songs: [], all: 0, total: 0, first: true };
+      try { const r = await this.page.music.list({ q, from: had.length, count: ROWS }); if (n !== this.musAsk) return; this.mus = Object.assign(r, { songs: [...had, ...r.songs], q }); } catch (e) { if (n !== this.musAsk) return; this.mus = { folders: [], songs: [], all: 0, total: 0, error: 'The music folder cannot be read: ' + e.message }; }
+      this.musN = (this.musN || 0) + 1; if (this.tab === 'music') this._library();
+    }
+    musicChanged() { if (this.tab === 'music' && this.isOpen) { clearTimeout(this.musSoon); this.musSoon = setTimeout(() => this._ask(), 200); } else this.mus = null; }
+    async _go(path) { try { this.at = await this.page.music.browse(path); this.atErr = ''; } catch (e) { this.at = this.at || { path: '', parent: null, folders: [], songs: 0 }; this.atErr = e.message; } this._library(true); }
+    async _do(f) { try { await f(); this.at = null; this.atErr = ''; } catch (e) { this.atErr = e.message; } this.mus = null; this._library(true); }
+    _music(v, now) {
+      const m = this.mus || { folders: [], songs: [] }, api = this.page.music, may = m.local !== false, box = document.createDocumentFragment(), r = this.folderRow; r.textContent = '';
+      if (this.at) {                                 // choosing a folder
+        const a = this.at; r.append(h('p', '', a.path || 'Where is your music? Pick a drive.')); if (this.atErr) r.append(h('p', 'dk-err', this.atErr));
+        if (a.path) r.append(button('dk-b main', a.songs ? `Open this folder (${a.songs} songs in it)` : 'Open this folder', () => this._do(() => api.add(a.path)), 'All songs in it and in the folders inside it'));
+        if (a.parent !== null) r.append(button('dk-b', 'Up', () => this._go(a.parent))); r.append(button('dk-b', 'Cancel', () => { this.at = null; this.atErr = ''; this._library(true); }));
+        for (const f of a.folders) box.append(button('dk-dir', f.name, () => this._go(f.path))); if (!a.folders.length) box.append(h('p', 'dk-empty', 'No folders in here.')); this.listEl.append(box); return;
+      }
+      for (const f of m.folders) { const x = h('div', 'f'), t = h('b', '', f); t.title = f; x.append(t); if (may) { const del = button('', '×', () => this._do(() => api.remove(f)), 'Take this folder off the list. Nothing is deleted.'); del.setAttribute('aria-label', 'Take ' + f + ' off the list'); x.append(del); } else x.style.paddingRight = '10px'; r.append(x); }
+      if (m.ask) r.append(button('dk-b main', `Open “${m.ask}” again`, () => this._do(() => api.again()), 'The browser asks once more'));
+      if (may) r.append(button('dk-b' + (m.folders.length || m.ask ? '' : ' main'), m.folders.length ? 'Add a folder' : 'Open a folder', () => (api.pick ? this._do(() => api.pick()) : this._go(''))));
+      if (m.scanning || m.error || this.atErr || m.folders.length) r.append(h('p', '', m.error || this.atErr || (m.scanning ? `Looking through the folder… ${m.all ? m.all + ' songs so far' : ''}` : m.q ? `${m.total} of ${m.all} songs` : `${m.all} songs`)));
+      let folder = null;
+      for (const s of m.songs) {
+        if (s.folder !== folder) { folder = s.folder; box.append(h('p', 'dk-f', folder)); }
+        const on = s.title === now.title, row = h('div', 'dk-s raw' + (on ? ' on' : '')), n = button('n', s.title, () => this._put(s, 0), 'Play ' + s.title), send = h('div');
+        for (const k of [0, 1]) { const b = button(v.decks[k].name === s.name ? 'in' : '', String(k + 1), () => this._put(s, k + 1), `Put this song on Stem ${k + 1}`); b.setAttribute('aria-label', `${s.title} to Stem ${k + 1}`); b.style.setProperty('--c', this.page.colours[k]); send.append(b); }
+        row.carried = { name: s.name, title: s.title }; row.append(n, send); box.append(row);
+      }
+      if (m.songs.length < m.total) box.append(button('dk-b dk-more', `Show more (${m.total - m.songs.length} left)`, () => this._ask(true)));
+      if (!m.songs.length && !m.first && !m.scanning && !m.error) box.append(h('p', 'dk-empty', m.folders.length ? 'No song by that name.' : m.ask ? 'Its songs are here again as soon as you open it.' : may ? 'Open the folder your music is in. Songs in it need not be split: click one to play it, or drag it onto a stem, and only the part you chose there is taken out of it.' : 'No music folder yet. It is chosen on the PC itself: Decks, Music folder.'));
       this.listEl.append(box);
     }
     _saved(v) {
@@ -253,6 +310,7 @@
     _length(now) { return (this.view && this.view.length) || now.duration || 0; }
 
     _draw() {
+      this._mutes();
       const now = this._now(), v = this.view; if (!v) return;
       const mine = v.song && v.song.name === now.name, at = this.drag && this.drag.at !== undefined ? this.drag.at : now.position || 0, len = this._length(now);
       if (this.playing !== !!now.playing) { this.playing = !!now.playing; this.playBtn.innerHTML = svg(now.playing ? 'pause' : 'play'); this.playBtn.title = now.playing ? 'Pause' : 'Play'; this.playBtn.setAttribute('aria-label', this.playBtn.title); }
@@ -326,7 +384,7 @@
       root.addEventListener('contextmenu', (e) => { if (p && p.touch) e.preventDefault(); }); root.addEventListener('dragstart', (e) => e.preventDefault());
       root.addEventListener('click', (e) => { if (Date.now() - (this.dropped || 0) < 80) { e.stopPropagation(); e.preventDefault(); } }, true);      // the end of a drag is no click
     }
-    _put(song, over) { if (over === 0) this.page.load(song.name); else if (over) this.page.send({ deck: over - 1, from: song.name, stems: song.stems }); }
+    _put(song, over) { if (over === 0) { if (RAW.test(song.name)) this.page.send({ open: song.name }); else this.page.load(song.name); } else if (over) this.page.send({ deck: over - 1, from: song.name, stems: song.stems }); }
     // What is under it: 1, 2 a stem, 0 the song, null nothing.
     _over(x, y) {
       const c = this.carry, inside = (e) => { const b = e.getBoundingClientRect(); return x >= b.left && x < b.right && y >= b.top && y < b.bottom ? b : null; }; let over = null, b;

@@ -74,7 +74,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 from urllib.request import urlopen
 
-VERSION = "1.4.1"
+VERSION = "1.5.0"
 HOST = "127.0.0.1"
 PORT = int(os.environ.get("SPATIALSTAGE_HELPER_PORT", "47800"))
 APP_DIR = Path(__file__).resolve().parent
@@ -88,6 +88,7 @@ ONLINE_DIR = HOME / "online"
 ONLINE_MAX_SECONDS = 30 * 60     # the browser holds the whole thing decoded in memory
 ONLINE_KEEP = 8                  # downloads kept on disk; older ones are deleted
 WORKER = APP_DIR / "separate_worker.py"
+QUICK_WORKER = APP_DIR / "quick_separate.py"
 DRUMS_WORKER = APP_DIR / "drums_worker.py"
 DRUM_MODEL_DIR = HOME / "models" / "drumsep"
 DRUM_MODEL = "MDX23C-DrumSep-aufr33-jarredou.ckpt"
@@ -587,6 +588,60 @@ def model_downloaded(model):
 
 # ----------------------------------------------------------------- HTTP --
 
+# --------------------------------------- stems of a song, on the spot --
+# For the web app's Decks: quick_separate.py at work on one song at a time; what it has done so far can be fetched meanwhile.
+
+QUICK_ID_RE = re.compile(r"^[0-9a-f]{32}$")
+QUICK_STEMS = ("vocals", "drums", "bass", "other")
+QUICK_KEEP_S = 30 * 60                 # a page that was closed does not say so
+quick_jobs = {}
+quick_lock = threading.Lock()
+
+
+def quick_view(job):
+    return {k: job[k] for k in ("id", "state", "beat", "done", "total", "error")}
+
+
+def drop_quick(job):
+    job["state"] = "gone"
+    if job["proc"]:
+        try:
+            job["proc"].kill()
+        except OSError:
+            pass
+    quick_jobs.pop(job["id"], None)
+    shutil.rmtree(job["dir"], ignore_errors=True)
+
+
+def run_quick(job):
+    with quick_lock:
+        if job["state"] == "gone":
+            return
+        job["state"] = "running"
+        busy = live_separate.view(HOME)["running"]
+        job["proc"] = p = subprocess.Popen([sys.executable, "-X", "utf8", str(QUICK_WORKER), str(job["dir"] / "song.wav"), str(job["dir"] / "out"),
+                                            str(live_separate.model_dir(HOME)), ",".join(job["stems"]) or "-", "2" if busy else "3"],
+                                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, encoding="utf-8",
+                                           creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
+        end = False
+        for line in p.stdout:
+            what, _, rest = line.strip().partition(" ")
+            if what == "BEAT":
+                job["beat"] = float(rest)
+            elif what == "PROGRESS":
+                job["done"], job["total"] = map(float, rest.split())
+            elif what == "ERROR":
+                job["error"] = rest
+            end = end or what == "DONE"
+        p.wait()
+        if job["state"] == "gone":                    # it could not be deleted while the program had it open
+            shutil.rmtree(job["dir"], ignore_errors=True)
+        elif end:
+            job["state"] = "done"
+        else:
+            job["state"], job["error"] = "failed", job["error"] or "the separator stopped"
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server_version = "SpatialStageHelper/" + VERSION
@@ -683,7 +738,7 @@ class Handler(BaseHTTPRequestHandler):
                 "models": [{"id": k, "label": v["label"], "stems": v["stems"], "downloaded": model_downloaded(k)}
                            for k, v in MODELS.items()],
                 "defaultModel": DEFAULT_MODEL, "jobs": active, "songCount": len(list_songs()),
-                "features": ["parts", "led", "wled-scan", "online", "live"],
+                "features": ["parts", "led", "wled-scan", "online", "live", "quick"],
                 "parts": {"installed": drumsep["installed"], "modelDownloaded": (DRUM_MODEL_DIR / DRUM_MODEL).is_file()},
             })
         if segs == ["wled", "scan"]:
@@ -713,7 +768,67 @@ class Handler(BaseHTTPRequestHandler):
                 return self.fail(404, "not downloaded")
             path = Path(job["file"])
             return self.send_file(path, AUDIO_TYPES.get(path.suffix.lower(), "application/octet-stream"))
+        if segs and len(segs) in (2, 3) and segs[0] == "quick" and QUICK_ID_RE.match(segs[1]):
+            job = quick_jobs.get(segs[1])
+            if not job:
+                return self.fail(404, "no such song")
+            if len(segs) == 2:
+                return self.send_json(200, quick_view(job))
+            return self.quick_sound(job, segs[2], q)
         self.fail(404, "not found")
+
+    def quick_sound(self, job, stem, q):
+        path = job["dir"] / "out" / f"{stem}.wav"
+        if stem != "beat" and stem not in job["stems"] or not path.is_file():
+            return self.fail(404, "no such stem")
+        try:
+            a, b = int((q.get("from") or ["0"])[0]), int((q.get("to") or ["0"])[0])
+        except ValueError:
+            return self.fail(400, "bad from or to")
+        n = (path.stat().st_size - 44) // 4
+        a, b = max(0, min(a, n)), max(0, min(b, n))
+        with open(path, "rb") as f:
+            f.seek(44 + 4 * a)
+            body = f.read(4 * max(0, b - a))
+        self.send_response(200)
+        self.cors_headers()
+        self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def post_quick(self, q):
+        try:
+            length = int(self.headers.get("Content-Length", ""))
+        except ValueError:
+            return self.fail(411, "Content-Length required", close=True)
+        wanted = (q.get("stems") or ["-"])[0]
+        stems = [] if wanted == "-" else wanted.split(",")
+        if any(s not in QUICK_STEMS for s in stems):
+            return self.fail(400, "bad stems", close=True)
+        if length <= 44 or length > MAX_UPLOAD:
+            return self.fail(413, "the song must be a WAV under 1 GB", close=True)
+        if not live_separate.installed(HOME):
+            return self.fail(409, "live separation is not installed yet", close=True)
+        for old in [j for j in list(quick_jobs.values()) if time.time() - j["at"] > QUICK_KEEP_S]:
+            drop_quick(old)
+        job = {"id": uuid.uuid4().hex, "state": "queued", "beat": None, "done": 0.0, "total": 0.0, "error": "", "stems": stems, "proc": None, "at": time.time()}
+        job["dir"] = WORK_DIR / ("quick-" + job["id"])
+        job["dir"].mkdir(parents=True, exist_ok=True)
+        with open(job["dir"] / "song.wav", "wb") as f:
+            while length > 0:
+                chunk = self.rfile.read(min(length, 1 << 20))
+                if not chunk:
+                    break
+                f.write(chunk)
+                length -= len(chunk)
+        if length:
+            shutil.rmtree(job["dir"], ignore_errors=True)
+            return self.fail(400, "upload cut short", close=True)
+        quick_jobs[job["id"]] = job
+        threading.Thread(target=run_quick, args=(job,), daemon=True).start()
+        self.send_json(202, quick_view(job))
 
     def send_file(self, path, content_type="audio/wav"):
         size = path.stat().st_size
@@ -760,6 +875,12 @@ class Handler(BaseHTTPRequestHandler):
             if job.get("file"):
                 Path(job["file"]).unlink(missing_ok=True)
             return self.send_json(200, {"deleted": segs[1]})
+        if segs and len(segs) == 2 and segs[0] == "quick" and QUICK_ID_RE.match(segs[1]):
+            job = quick_jobs.get(segs[1])
+            if not job:
+                return self.fail(404, "no such song")
+            drop_quick(job)
+            return self.send_json(200, {"deleted": segs[1]})
         if segs and len(segs) == 2 and segs[0] == "songs" and SONG_ID_RE.match(segs[1]):
             shutil.rmtree(SONGS_DIR / segs[1], ignore_errors=True)
             return self.send_json(200, {"deleted": segs[1]})
@@ -782,6 +903,8 @@ class Handler(BaseHTTPRequestHandler):
             if len(url) > 2000 or not re.match(r"^https?://\S+$", url, re.I):
                 return self.fail(400, "the link must start with http:// or https://")
             return self.send_json(202, online_view(start_online(url)))
+        if segs == ["quick"]:
+            return self.post_quick(q)
         if segs != ["jobs"]:
             return self.fail(404, "not found", close=True)
         key = (q.get("key") or [""])[0].lower()

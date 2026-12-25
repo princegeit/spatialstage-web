@@ -42,7 +42,7 @@
   const TIMEOUT_MS = 45000, BUSY_REST_MS = 60e3, SPENT_REST_MS = 3600e3;
   const MAX_STEPS = 8, MAX_LOG = 60, MAX_TURNS = 10, MAX_SONGS = 400, TICK_MS = 80;
   const LOAD_MS = 60000, BRAIN_MS = 120000, VIEW_MS = 1000;
-  const node = typeof module !== 'undefined' && module.exports, S = node ? require('./djscout.js') : window.SSDJScout, MIX = node ? require('./djmix.js') : window.SSDJMix;
+  const node = typeof module !== 'undefined' && module.exports, S = node ? require('./djscout.js') : window.SSDJScout, MIX = node ? require('./djmix.js') : window.SSDJMix, T = node ? require('./djmatch.js') : window.SSDJMatch;
   const KEYS = ['C', 'C#', 'D', 'Eb', 'E', 'F', 'F#', 'G', 'Ab', 'A', 'Bb', 'B'];
   const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
   const time = (s) => (s === null || s === undefined ? '?' : Math.floor(s / 60) + ':' + String(Math.floor(s % 60)).padStart(2, '0'));
@@ -139,7 +139,7 @@ How to act:
         return { stem, from: who(a, i), to: who(b, i), x: Math.round(x * 100) / 100 };
       });
       const r = (v) => (v === null || v === undefined ? null : Math.round(v)), nx = m && m.next, nextSong = m ? s.songs[s.base + m.i + 1] : s && s.songs[s.i + 1], g = f && (f.steady || f.in || f.out);
-      return { title: song.title, bpm: g ? Math.round(60 / g.P) : song.bpm ? Math.round(song.bpm) : null, key: f && f.key && f.key.confidence >= 0.1 ? KEYS[f.key.root] + (f.key.minor ? ' minor' : ' major') : null, mixing: !!into, stems,
+      return { title: song.title, bpm: g ? Math.round(60 / g.P) : song.bpm ? Math.round(song.bpm) : null, key: f && f.key && f.key.confidence >= 0.1 ? `${KEYS[f.key.root]} ${f.key.minor ? 'minor' : 'major'} (${T.camelot(f.key)})` : null, mixing: !!into, stems,
         next: nextSong ? { title: nextSong.title, in: nx ? r(nx.in) : null, over: nx ? r(nx.over) : null, beat: nx ? nx.beat : null, bars: nx ? nx.bars : null } : null, room: m ? r(m.room) : null, left: m ? r(m.left) : null };
     }
 
