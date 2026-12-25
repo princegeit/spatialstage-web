@@ -16,6 +16,9 @@
   const NAME = { vocals: 'Vocals', drums: 'Drums', bass: 'Bass', guitar: 'Guitar', piano: 'Piano', other: 'Melody' };
   const ZOOMS = [25, 40, 65, 100, 160, 250];           // pixels a second
   const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+  // Bars of the song: evenly spaced, or (beat.at) where its beat was followed.
+  const barTime = (B, b) => { const a = B.at, w = 4 * B.P; if (!a) return B.edge + b * w; const n = a.length - 1, i = clamp(Math.floor(b), 0, n - 1); return b < 0 ? a[0] + b * w : b > n ? a[n] + (b - n) * w : a[i] + (b - i) * (a[i + 1] - a[i]); };
+  const barOf = (B, t) => { const a = B.at, w = 4 * B.P; if (!a) return (t - B.edge) / w; const n = a.length - 1; if (t < a[0]) return (t - a[0]) / w; if (t >= a[n]) return n + (t - a[n]) / w; let lo = 0, hi = n; while (hi - lo > 1) { const q = (lo + hi) >> 1; if (a[q] <= t) lo = q; else hi = q; } return lo + (t - a[lo]) / (a[lo + 1] - a[lo]); };
   const clock = (s) => { s = Math.max(0, Math.floor(s || 0)); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
   const pref = (k, d) => { try { const v = localStorage.getItem('spatialstage.decks.' + k); return v === null ? d : JSON.parse(v); } catch (e) { return d; } };
   const setPref = (k, v) => { try { localStorage.setItem('spatialstage.decks.' + k, JSON.stringify(v)); } catch (e) {} };
@@ -74,6 +77,10 @@
   .dk-s div { display: flex; gap: 4px; } .dk-s div button { width: 32px; height: 28px; border-radius: 6px; border: 1px solid var(--c); background: none; color: var(--c); font-weight: 700; font-size: 0.75rem; } .dk-s div button.in { background: var(--c); color: #111; } .dk-s div button:disabled { opacity: 0.25; cursor: default; }
   .dk-s.top { font-size: 0.7rem; color: #888; padding: 0 4px 4px 0; flex: none; margin: 0 6px; } .dk-s.top:hover { background: none; } .dk-s.top b { font-weight: 500; padding-left: 8px; } .dk-s.top div { width: 68px; font-size: 0.7rem; }
   .dk-r { border: 1px solid var(--line); border-radius: 9px; padding: 9px 10px; margin-top: 6px; display: flex; flex-direction: column; gap: 6px; } .dk-r.on { border-color: #0f8; } .dk-r b { color: #fff; overflow-wrap: anywhere; } .dk-r p { font-size: 0.74rem; overflow-wrap: anywhere; }
+  .dk-s, .dk-fits button { cursor: grab; } .dk-s .n { cursor: inherit; -webkit-user-select: none; user-select: none; }
+  .dk-deck.drop, .dk-drops div.drop { outline: 3px solid var(--c); outline-offset: -3px; background: color-mix(in srgb, var(--c) 24%, transparent); } .dk.carry { cursor: grabbing; } .dk.carry .dk-deck { border-style: dashed; }
+  .dk-ghost { position: fixed; z-index: 9999; left: 0; top: 0; max-width: 300px; padding: 8px 12px; border-radius: 8px; background: #0f8; color: #111; font-weight: 700; font-size: 0.82rem; pointer-events: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; box-shadow: 0 6px 20px rgba(0,0,0,0.5); }
+  .dk-drops { position: fixed; z-index: 9998; left: 8px; right: 8px; top: 8px; display: grid; grid-template-columns: 1fr 1fr; gap: 8px; pointer-events: none; } .dk-drops div { height: 84px; display: grid; place-items: center; border: 2px dashed var(--c); border-radius: 10px; background: #17171b; color: var(--c); font-weight: 800; } .dk-drops.tap { pointer-events: auto; } .dk-drops.tap div { padding: 0 8px; text-align: center; font-size: 0.82rem; cursor: pointer; }
   .dk-empty { padding: 14px 8px; }
   @media (max-width: 1100px) { #app > #deckCol { height: auto; overflow: visible; }
     .dk { grid-template: "head head" auto "wave wave" 250px "map map" auto "d0 d1" auto "lib lib" auto / minmax(0, 1fr) minmax(0, 1fr); } .dk-deck { overflow: visible; } .dk-lib { height: 480px; } }
@@ -113,15 +120,18 @@
       this._run = () => { if (!this.running) { this.running = true; requestAnimationFrame(frame); } };
     }
     get isOpen() { return !this.el.hidden; }
+    // What the player does; of a song played in pieces (a DJ mix), within the piece the waveforms are of.
+    _now() { const n = this.page.now(), v = this.view; return v && v.piece && v.song && v.song.name === n.name ? Object.assign({}, n, { position: n.position - v.offset, duration: v.length || n.duration }) : n; }
+    _seek(t) { const v = this.view; this.page.seek(t + (v && v.piece && v.song && v.song.name === this.page.now().name ? v.offset : 0)); }
     get busy() { return !!this.view && this.view.decks.some((d) => d.heard); }
     open() { this.el.hidden = false; if (this.view && this.view.fresh) this.page.send({ on: true }); this._paint(); this._run(); }
-    close() { this.el.hidden = true; this.drag = null; }
+    close() { this.el.hidden = true; this.drag = null; if (this.carry) this._drop(); }
     state(v) { const was = this.busy; this.view = v; if (this.isOpen) this._paint(); if (was !== this.busy && this.page.changed) this.page.changed(); }
     refresh() { if (this.isOpen) this._paint(); }
 
     _build() {
       const page = this.page, send = (m) => page.send(m);
-      const root = h('div', 'dk'); this.el = h('section', 'panel'); this.el.id = 'deckCol'; this.el.hidden = true; this.el.setAttribute('aria-label', 'Decks'); this.el.append(root);
+      const root = this.root = h('div', 'dk'); this.el = h('section', 'panel'); this.el.id = 'deckCol'; this.el.hidden = true; this.el.setAttribute('aria-label', 'Decks'); this.el.append(root);
       // Typing here is not for the page's shortcuts.
       for (const t of ['keydown', 'keyup', 'keypress']) this.el.addEventListener(t, (e) => { if (e.target.matches('input')) e.stopPropagation(); });
       const sw = (text, title, key) => { const s = button('dk-sw', '', () => send({ [key]: s.getAttribute('aria-checked') !== 'true' }), title); s.setAttribute('role', 'switch'); s.append(h('i'), text); return s; };
@@ -151,7 +161,7 @@
       this.findRow = h('div', 'dk-find'); this.find = h('input'); this.find.type = 'search'; this.find.placeholder = 'Find a song'; this.find.setAttribute('aria-label', 'Find a song'); this.find.addEventListener('input', () => this._library(true));
       this.bestBtn = button('dk-chip', 'Best fit first', () => { this.best = !this.best; setPref('best', this.best); this._library(true); }, 'Sort by how well a song goes with the one that plays'); this.bestBtn.style.setProperty('--c', '#0f8'); this.findRow.append(this.find, this.bestBtn);
       this.topRow = h('div', 'dk-s top'); this.topRow.append(h('b', '', 'Song'), h('span', '', 'BPM'), h('span', '', 'Key'), h('span', '', 'Fit'), h('span', 'len', 'Length'), h('div', '', 'To stem'));
-      this.listEl = h('div', 'dk-list'); lib.append(tabs, this.findRow, this.topRow, this.listEl);
+      this.listEl = h('div', 'dk-list'); lib.append(tabs, this.findRow, this.topRow, this.listEl); this._carrying();
       root.append(head, this.waveBox, this.mapBox, this.dk[0].el, this.dk[1].el, lib);
     }
 
@@ -171,7 +181,7 @@
     /* ---- what is written ---- */
 
     _paint() {
-      const v = this.view, now = this.page.now(); if (!v) return;
+      const v = this.view, now = this._now(); if (!v) return;
       this.onSw.setAttribute('aria-checked', String(v.on)); this.autoSw.setAttribute('aria-checked', String(v.auto)); this.autoSw.disabled = !v.on; this.saveBtn.disabled = !v.canSave;
       set(this.titleEl, now.title || 'No song'); set(this.bpmEl, v.beat ? (60 / v.beat.P).toFixed(1) + ' BPM' : '–'); set(this.keyEl, v.key ? 'Key ' + v.key : '');
       const say = !v.on ? 'The Decks are off: songs play as they are. Switch them on to mix other songs’ stems in.' : v.replaying ? 'Preparing your remix. It starts by itself in a moment.' : v.why || (v.state === 'look' ? 'Looking at this song: its beat, key and waveform…' : !v.song ? 'Pick a song from the playlist and press play.' : '');
@@ -179,12 +189,12 @@
       this.dk.forEach((d, k) => {
         const x = v.decks[k], there = !!x.name, ready = x.state === 'ready';
         d.el.classList.toggle('on', x.heard); set(d.state, x.state === 'work' ? 'Preparing…' : x.busyWith ? 'Next: preparing…' : x.heard ? 'Playing' : ready ? 'Waiting' : '');
-        set(d.title, there ? x.title : v.state === 'ready' ? 'Nothing here' : '–'); set(d.why, there ? x.why : v.state === 'ready' && !x.error ? 'Pick a song below, or press 1 / 2 beside one in the playlist.' : ''); d.why.hidden = !d.why.textContent; set(d.err, x.error || ''); d.err.hidden = !x.error;
-        d.work.hidden = !there; for (const s of STEMS) d.chips[s].setAttribute('aria-pressed', String(x.stems.includes(s)));
+        set(d.title, there ? x.title : 'Nothing here'); set(d.why, there ? x.why : !x.error ? 'Drag any song here from the playlist, or press 1 / 2 beside it.' : ''); d.why.hidden = !d.why.textContent; set(d.err, x.error || ''); d.err.hidden = !x.error;
+        d.work.hidden = !there || (x.state === 'work' && !x.stems.length); for (const s of STEMS) d.chips[s].setAttribute('aria-pressed', String(x.stems.includes(s)));
         set(d.go, x.heard ? 'Take out' : 'Bring in'); d.go.classList.toggle('out', x.heard); d.go.disabled = !ready; d.shift.forEach((b) => { b.disabled = !ready; });
         if (!window.SSUI || !SSUI.beingTouched(d.gain)) { d.gain.value = x.gain; set(d.vol, Math.round(x.gain * 100) + '%'); } d.duck.checked = x.duck; set(d.duckText, `Mute the song’s own ${x.stems.map((s) => NAME[s].toLowerCase()).join(' and ')} meanwhile`);
         const fits = x.matches.filter((m) => m.name !== x.name).slice(0, 6), sig = JSON.stringify(fits); d.fitsHead.hidden = !fits.length;
-        if (sig !== d.sig) { d.sig = sig; d.fits.textContent = ''; for (const m of fits) { const b = button('', m.title, () => this.page.send({ deck: k, from: m.name, stems: m.stems })); b.append(h('small', '', m.stems.map((s) => NAME[s]).join(' + ') + (m.why ? ' · ' + m.why : ''))); d.fits.append(b); } }
+        if (sig !== d.sig) { d.sig = sig; d.fits.textContent = ''; for (const m of fits) { const b = button('', m.title, () => this.page.send({ deck: k, from: m.name, stems: m.stems })); b.carried = { name: m.name, title: m.title, stems: m.stems }; b.append(h('small', '', m.stems.map((s) => NAME[s]).join(' + ') + (m.why ? ' · ' + m.why : ''))); d.fits.append(b); } }
       });
       const key = v.lib + '|' + (v.song && v.song.name);
       if (key !== this.libOf) { this.libOf = key; clearTimeout(this.libSoon); this.libSoon = setTimeout(() => this.page.library().then((l) => { this.lib = l || {}; this._library(); }, () => {}), 150); }
@@ -192,11 +202,11 @@
     }
 
     _library(force) {
-      const v = this.view, songs = this.page.songs(), now = this.page.now(), saved = this.tab === 'saved'; if (!v) return;
+      const v = this.view, songs = this.page.songs(), now = this._now(), saved = this.tab === 'saved'; if (!v) return;
       for (const id in this.tabs) this.tabs[id].setAttribute('aria-selected', String(id === this.tab));
       set(this.tabs.songs, `Playlist (${songs.length})`); set(this.tabs.saved, `Saved remixes (${v.remixes.length})`); this.findRow.hidden = this.topRow.hidden = saved; this.bestBtn.setAttribute('aria-pressed', String(this.best));
       const sig = saved ? JSON.stringify([v.remixes, v.remix, v.replaying, v.canSave, v.set]) : JSON.stringify([songs, now.name, this.lib, v.decks.map((d) => d.name), v.state]);
-      if (this.renaming && !force) return; if (sig === this.listSig && !force) return; this.listSig = sig; this.renaming = null;
+      if (this.renaming && !force) return; if ((sig === this.listSig || this.carry) && !force) return; this.listSig = sig; this.renaming = null;
       const at = this.listEl.scrollTop, had = this.listWas; this.listEl.textContent = ''; this.listWas = this.tab;
       if (saved) this._saved(v); else this._songs(v, songs, now);
       if (had === this.tab) this.listEl.scrollTop = at;
@@ -209,7 +219,8 @@
       for (const s of list) {
         const i = f(s), on = s.name === now.name, row = h('div', 'dk-s' + (on ? ' on' : '')), n = button('n', s.title, () => this.page.load(s.name), 'Play ' + s.title), send = h('div'); if (on) n.setAttribute('aria-current', 'true');
         const fit = typeof i.fit === 'number' ? h('span', 'fit' + (i.fit < 0.6 ? ' mid' : ''), Math.round(i.fit * 100) + '%') : h('span', '', '');
-        for (const k of [0, 1]) { const b = button(v.decks[k].name === s.name ? 'in' : '', String(k + 1), () => this.page.send({ deck: k, from: s.name }), `Put stems of this song on Stem ${k + 1}`); b.setAttribute('aria-label', `${s.title} to Stem ${k + 1}`); b.style.setProperty('--c', this.page.colours[k]); b.disabled = on || v.state !== 'ready'; send.append(b); }
+        for (const k of [0, 1]) { const b = button(v.decks[k].name === s.name ? 'in' : '', String(k + 1), () => this.page.send({ deck: k, from: s.name }), `Put stems of this song on Stem ${k + 1}`); b.setAttribute('aria-label', `${s.title} to Stem ${k + 1}`); b.style.setProperty('--c', this.page.colours[k]); send.append(b); }
+        row.carried = { name: s.name, title: s.title };
         row.append(n, h('span', '', i.bpm ? String(Math.round(i.bpm)) : ''), h('span', '', i.key || ''), fit, h('span', 'len', s.duration ? clock(s.duration) : ''), send); box.append(row);
       }
       if (!list.length) box.append(h('p', 'dk-empty', songs.length ? 'No song by that name.' : 'No songs yet.'));
@@ -242,10 +253,10 @@
     _length(now) { return (this.view && this.view.length) || now.duration || 0; }
 
     _draw() {
-      const now = this.page.now(), v = this.view; if (!v) return;
+      const now = this._now(), v = this.view; if (!v) return;
       const mine = v.song && v.song.name === now.name, at = this.drag && this.drag.at !== undefined ? this.drag.at : now.position || 0, len = this._length(now);
       if (this.playing !== !!now.playing) { this.playing = !!now.playing; this.playBtn.innerHTML = svg(now.playing ? 'pause' : 'play'); this.playBtn.title = now.playing ? 'Pause' : 'Play'; this.playBtn.setAttribute('aria-label', this.playBtn.title); }
-      const beat = mine && v.beat, bar = beat ? 4 * beat.P : 0, b = beat ? (at - beat.edge) / bar : 0;
+      const beat = mine && v.beat, bar = beat ? 4 * beat.P : 0, b = beat ? barOf(beat, at) : 0;
       set(this.timeEl, `${clock(at)} / ${clock(len)}${beat && b >= 0 ? `   bar ${Math.floor(b) + 1}.${Math.floor((b % 1) * 4) + 1}` : ''}`);
       const [g, W, H] = this._size(this.cv), px = ZOOMS[this.zoom], head = Math.round(W * 0.35), t0 = at - head / px, t1 = t0 + W / px, x = (t) => (t - t0) * px;
       g.fillStyle = '#0a0a0c'; g.fillRect(0, 0, W, H);
@@ -257,17 +268,18 @@
         if (w && d) {
           g.globalAlpha = 0.2; w.draw(g, t0, t1, 0, px, y + 4, tall - 8); g.globalAlpha = 1;
           if (beat) { // the bars that are heard, in full colour
-            g.save(); g.beginPath(); const e = Math.min(d.cells.length, Math.ceil((t1 - beat.edge) / bar)); let i = Math.max(0, Math.floor((t0 - beat.edge) / bar));
-            while (i < e) { if (d.cells[i] !== '1') { i++; continue; } let j = i; while (j < e && d.cells[j] === '1') j++; g.rect(x(beat.edge + i * bar), y, (j - i) * bar * px, tall); i = j; }
+            g.save(); g.beginPath(); const e = Math.min(d.cells.length, Math.ceil(barOf(beat, t1))); let i = Math.max(0, Math.floor(barOf(beat, t0)));
+            while (i < e) { if (d.cells[i] !== '1') { i++; continue; } let j = i; while (j < e && d.cells[j] === '1') j++; g.rect(x(barTime(beat, i)), y, (barTime(beat, j) - barTime(beat, i)) * px, tall); i = j; }
             g.clip(); g.globalAlpha = 0.13; g.fillStyle = this.page.colours[lane - 1]; g.fillRect(0, y, W, tall); g.globalAlpha = 1; w.draw(g, t0, t1, 0, px, y + 4, tall - 8); g.restore();
           }
         } else if (w) w.draw(g, t0, t1, 0, px, y + 4, tall - 8);
+        if (this.carry && this.carry.over === lane) { g.globalAlpha = 0.35; g.fillStyle = lane ? this.page.colours[lane - 1] : '#0f8'; g.fillRect(0, y, W, tall); g.globalAlpha = 1; }
         g.restore();
         const text = lane ? `Stem ${lane}${d.name ? '  ' + d.title + ' (' + d.stems.map((s) => NAME[s].toLowerCase()).join(', ') + ')' : ''}` : 'Song  ' + (now.title || '');
         g.font = '600 12px system-ui, sans-serif'; const tw = Math.min(W - 100, g.measureText(text).width); g.fillStyle = 'rgba(10,10,12,0.75)'; g.fillRect(6, y + 5, tw + 12, 20); g.fillStyle = lane ? this.page.colours[lane - 1] : '#9fe4f5'; g.fillText(text, 12, y + 19, W - 100);
       });
-      if (beat) for (let i = Math.max(0, Math.floor((t0 - beat.edge) / beat.P)), e = (Math.min(t1, len) - beat.edge) / beat.P; i <= e; i++) {
-        const whole = i % 4 === 0, phrase = i % (4 * PHRASE) === 0, X = Math.round(x(beat.edge + i * beat.P)); if (!whole && px * beat.P < 14) continue;
+      if (beat) for (let i = Math.max(0, Math.floor(barOf(beat, t0) * 4)), e = barOf(beat, Math.min(t1, len)) * 4; i <= e; i++) {
+        const whole = i % 4 === 0, phrase = i % (4 * PHRASE) === 0, X = Math.round(x(barTime(beat, i / 4))); if (!whole && px * beat.P < 14) continue;
         g.fillStyle = phrase ? 'rgba(255,90,90,0.75)' : whole ? 'rgba(255,255,255,0.32)' : 'rgba(255,255,255,0.1)'; g.fillRect(X, 0, 1, H);
         if (whole && (phrase || px * bar > 60)) { g.fillStyle = '#aaa'; g.font = '10px system-ui, sans-serif'; g.fillText(String(i / 4 + 1), X + 4, lanes[1][0] - 5); }
       }
@@ -280,37 +292,78 @@
       if (sig !== this.mapSig) {
         this.mapSig = sig; const c = this.mapPic = this.mapPic || document.createElement('canvas'), r = Math.min(2, window.devicePixelRatio || 1); c.width = this.map.width; c.height = this.map.height; const q = c.getContext('2d'); q.setTransform(r, 0, 0, r, 0, 0);
         q.fillStyle = '#0a0a0c'; q.fillRect(0, 0, W, H); if (ww && len) ww.all(q, W, 2, 52, len);
-        if (beat) cells.forEach((row, k) => { const y = 58 + k * 23, bw = 4 * beat.P / len * W; for (let p = 0; p < beat.bars; p += PHRASE) { const X = (beat.edge / len) * W + p * bw, w = Math.min(PHRASE, beat.bars - p) * bw; q.fillStyle = 'rgba(255,255,255,0.07)'; q.fillRect(X + 0.5, y, Math.max(1, w - 1), 20); } q.fillStyle = this.page.colours[k]; for (let b = 0; b < row.length; b++) if (row[b] === '1') q.fillRect(beat.edge / len * W + b * bw + (b % PHRASE ? 0 : 0.5), y, bw + (b % PHRASE === PHRASE - 1 ? -0.5 : 0.3), 20); });
+        if (beat) cells.forEach((row, k) => { const y = 58 + k * 23, X0 = (b) => barTime(beat, b) / len * W; for (let p = 0; p < beat.bars; p += PHRASE) { const X = X0(p), w = X0(Math.min(p + PHRASE, beat.bars)) - X; q.fillStyle = 'rgba(255,255,255,0.07)'; q.fillRect(X + 0.5, y, Math.max(1, w - 1), 20); } q.fillStyle = this.page.colours[k]; for (let b = 0; b < row.length; b++) if (row[b] === '1') q.fillRect(X0(b) + (b % PHRASE ? 0 : 0.5), y, X0(b + 1) - X0(b) + (b % PHRASE === PHRASE - 1 ? -0.5 : 0.3), 20); });
       }
       g.setTransform(1, 0, 0, 1, 0, 0); g.drawImage(this.mapPic, 0, 0); const r = Math.min(2, window.devicePixelRatio || 1); g.setTransform(r, 0, 0, r, 0, 0);
       if (len) { const X = at / len * W; g.fillStyle = 'rgba(0,0,0,0.45)'; g.fillRect(0, 0, X, 56); g.fillStyle = '#fff'; g.fillRect(X - 1, 0, 2, H); }
     }
 
+    /* A song dragged out of the playlist (or out of what also fits) onto a stem: its panel, its waveform or its row of blocks.
+       On the waveform of the song itself it plays instead. With a finger: hold it for a moment first, so the list can still be scrolled. */
+    _carrying() {
+      const root = this.root; let p = null;                       // pressed: { id, x, y, song, timer }
+      const song = (e) => { for (let x = e.target; x && x !== root; x = x.parentElement) if (x.carried) return x.carried; return null; };
+      const forget = () => { if (p) clearTimeout(p.timer); p = null; };
+      const lift = () => {
+        const c = this.carry = { song: p.song, id: p.id, over: null, ghost: h('div', 'dk-ghost', p.song.title) }; document.body.append(c.ghost); root.classList.add('carry');
+        // Where the stems are not beside the list they come to it.
+        if (window.innerWidth <= 1100) { c.drops = h('div', 'dk-drops'); for (const k of [0, 1]) { const d = h('div', '', 'Stem ' + (k + 1)); d.style.setProperty('--c', this.page.colours[k]); d.addEventListener('click', () => { if (!c.tap || this.carry !== c) return; this._drop(); this._put(c.song, k + 1); }); c.drops.append(d); } document.body.append(c.drops); }
+        if (p.touch && navigator.vibrate) navigator.vibrate(15); this._over(p.x, p.y);
+      };
+      // A finger let go early, or taken by the browser for scrolling (a slow phone): the two fields stay, to be tapped.
+      const linger = () => { const c = this.carry; if (!c.drops) return this._drop(); c.tap = true; c.drops.classList.add('tap'); c.ghost.remove(); [...c.drops.children].forEach((d, k) => { d.classList.remove('drop'); d.textContent = `Tap: ${c.song.title} → Stem ${k + 1}`; }); setTimeout(() => { if (this.carry === c) this._drop(); }, 6000); };
+      window.addEventListener('pointerdown', (e) => { const c = this.carry; if (c && c.tap && !c.drops.contains(e.target)) this._drop(); }, true);
+      root.addEventListener('pointerdown', (e) => { const s = !e.button && song(e); if (!s || this.carry) return; p = { id: e.pointerId, x: e.clientX, y: e.clientY, song: s, touch: e.pointerType === 'touch' }; if (p.touch) p.timer = setTimeout(lift, 280); });
+      window.addEventListener('pointermove', (e) => {
+        if (!p || p.id !== e.pointerId) return;
+        if (!this.carry) { if (Math.hypot(e.clientX - p.x, e.clientY - p.y) < 7) return; if (p.touch) return forget(); lift(); }
+        this._over(e.clientX, e.clientY);
+      });
+      window.addEventListener('pointerup', (e) => { if (!p || p.id !== e.pointerId) return; const c = this.carry; forget(); if (!c) return; this._over(e.clientX, e.clientY); const over = c.over; this.dropped = Date.now(); if (over === null && e.pointerType === 'touch') return linger(); this._drop(); this._put(c.song, over); });
+      window.addEventListener('pointercancel', (e) => { if (p && p.id === e.pointerId) { forget(); if (this.carry) linger(); } });
+      window.addEventListener('keydown', (e) => { if (e.key === 'Escape' && this.carry) { forget(); this._drop(); this.dropped = Date.now(); } }, true);
+      root.addEventListener('touchmove', (e) => { if (this.carry) e.preventDefault(); }, { passive: false });
+      root.addEventListener('contextmenu', (e) => { if (p && p.touch) e.preventDefault(); }); root.addEventListener('dragstart', (e) => e.preventDefault());
+      root.addEventListener('click', (e) => { if (Date.now() - (this.dropped || 0) < 80) { e.stopPropagation(); e.preventDefault(); } }, true);      // the end of a drag is no click
+    }
+    _put(song, over) { if (over === 0) this.page.load(song.name); else if (over) this.page.send({ deck: over - 1, from: song.name, stems: song.stems }); }
+    // What is under it: 1, 2 a stem, 0 the song, null nothing.
+    _over(x, y) {
+      const c = this.carry, inside = (e) => { const b = e.getBoundingClientRect(); return x >= b.left && x < b.right && y >= b.top && y < b.bottom ? b : null; }; let over = null, b;
+      if (c.drops) [...c.drops.children].forEach((d, k) => { if (inside(d)) over = k + 1; });
+      if (over === null) this.dk.forEach((d, k) => { if (inside(d.el)) over = k + 1; });
+      if (over === null && (b = inside(this.waveBox))) { const i = this._lanes(b.height).findIndex(([a, t]) => y - b.top >= a && y - b.top < a + t); if (i >= 0) over = i; }
+      if (over === null && (b = inside(this.mapBox))) over = y - b.top < 56 ? 0 : y - b.top < 80 ? 1 : 2;
+      c.over = over; c.ghost.style.transform = `translate(${Math.min(x + 14, window.innerWidth - 40)}px, ${y + 10}px)`; set(c.ghost, over === 0 ? `Play ${c.song.title}` : over ? `${c.song.title} → Stem ${over}` : c.song.title);
+      this.dk.forEach((d, k) => d.el.classList.toggle('drop', over === k + 1)); if (c.drops) [...c.drops.children].forEach((d, k) => d.classList.toggle('drop', over === k + 1));
+    }
+    _drop() { const c = this.carry; this.carry = null; if (!c) return; c.ghost.remove(); if (c.drops) c.drops.remove(); this.root.classList.remove('carry'); this.dk.forEach((d) => d.el.classList.remove('drop')); }
+
     // Dragging the waveforms moves through the song; a tap on a bar of a deck switches it.
     _scrub() {
       const cv = this.cv;
-      cv.addEventListener('pointerdown', (e) => { if (e.button) return; const n = this.page.now(); this.drag = { id: e.pointerId, x: e.clientX, from: n.position || 0, name: n.name, moved: false }; cv.setPointerCapture(e.pointerId); });
-      cv.addEventListener('pointermove', (e) => { const d = this.drag; if (!d || d.id !== e.pointerId) return; const dx = e.clientX - d.x; if (!d.moved && Math.abs(dx) < 6) return; if (!d.moved) { d.moved = true; this.waveBox.classList.add('drag'); } d.at = clamp(d.from - dx / ZOOMS[this.zoom], 0, Math.max(0, this._length(this.page.now()) - 1)); });
+      cv.addEventListener('pointerdown', (e) => { if (e.button) return; const n = this._now(); this.drag = { id: e.pointerId, x: e.clientX, from: n.position || 0, name: n.name, moved: false }; cv.setPointerCapture(e.pointerId); });
+      cv.addEventListener('pointermove', (e) => { const d = this.drag; if (!d || d.id !== e.pointerId) return; const dx = e.clientX - d.x; if (!d.moved && Math.abs(dx) < 6) return; if (!d.moved) { d.moved = true; this.waveBox.classList.add('drag'); } d.at = clamp(d.from - dx / ZOOMS[this.zoom], 0, Math.max(0, this._length(this._now()) - 1)); });
       const end = (e) => {
         const d = this.drag; if (!d || d.id !== e.pointerId) return; this.waveBox.classList.remove('drag');
-        const go = e.type === 'pointerup' && this.page.now().name === d.name;
-        if (go && d.moved) { this.page.seek(d.at); setTimeout(() => { if (this.drag === d) this.drag = null; }, 250); return; }      // until the player is there
-        this.drag = null; const v = this.view, n = this.page.now(); if (!go || !v || !v.beat || v.song.name !== n.name) return;
+        const go = e.type === 'pointerup' && this._now().name === d.name;
+        if (go && d.moved) { this._seek(d.at); setTimeout(() => { if (this.drag === d) this.drag = null; }, 250); return; }      // until the player is there
+        this.drag = null; const v = this.view, n = this._now(); if (!go || !v || !v.beat || v.song.name !== n.name) return;
         const box = cv.getBoundingClientRect(), y = e.clientY - box.top, lane = this._lanes(box.height).findIndex(([a, t]) => y >= a && y < a + t); if (lane < 1) return;
-        const t = (n.position || 0) + (e.clientX - box.left - Math.round(box.width * 0.35)) / ZOOMS[this.zoom], b = Math.floor((t - v.beat.edge) / (4 * v.beat.P)), deck = v.decks[lane - 1];
+        const t = (n.position || 0) + (e.clientX - box.left - Math.round(box.width * 0.35)) / ZOOMS[this.zoom], b = Math.floor(barOf(v.beat, t)), deck = v.decks[lane - 1];
         if (deck.state === 'ready' && b >= 0 && b < deck.cells.length) this.page.send({ deck: lane - 1, paint: [b, 1, deck.cells[b] !== '1'] });
       };
       for (const t of ['pointerup', 'pointercancel']) cv.addEventListener(t, end);
     }
     // The overview: the waveform seeks, the blocks are painted eight bars at a time.
     _blocks() {
-      const cv = this.map, spot = (e) => { const b = cv.getBoundingClientRect(), n = this.page.now(), len = this._length(n), t = clamp((e.clientX - b.left) / b.width, 0, 1) * len, y = e.clientY - b.top; return { t, y, len }; };
-      const phrase = (t) => { const b = this.view.beat, p = Math.floor((t - b.edge) / (4 * b.P) / PHRASE) * PHRASE; return p >= 0 && p < b.bars ? p : null; };
+      const cv = this.map, spot = (e) => { const b = cv.getBoundingClientRect(), n = this._now(), len = this._length(n), t = clamp((e.clientX - b.left) / b.width, 0, 1) * len, y = e.clientY - b.top; return { t, y, len }; };
+      const phrase = (t) => { const b = this.view.beat, p = Math.floor(barOf(b, t) / PHRASE) * PHRASE; return p >= 0 && p < b.bars ? p : null; };
       const paint = (t) => { const q = this.painting, p = phrase(t); if (p === null || q.done.has(p)) return; q.done.add(p); const c = q.cells[q.k], n = Math.min(PHRASE, c.length - p); q.cells[q.k] = c.slice(0, p) + (q.on ? '1' : '0').repeat(n) + c.slice(p + n); this.page.send({ deck: q.k, paint: [p, n, q.on] }); };
       cv.addEventListener('pointerdown', (e) => {
         if (e.button || !this.view) return; const { t, y, len } = spot(e), v = this.view; if (!len) return;
-        if (y < 56) { this.page.seek(Math.min(t, len - 1)); return; }
-        const k = y < 80 ? 0 : 1, d = v.decks[k]; if (!v.beat || d.state !== 'ready' || !v.song || v.song.name !== this.page.now().name) return;
+        if (y < 56) { this._seek(Math.min(t, len - 1)); return; }
+        const k = y < 80 ? 0 : 1, d = v.decks[k]; if (!v.beat || d.state !== 'ready' || !v.song || v.song.name !== this._now().name) return;
         const p = phrase(t); if (p === null) return; const now = d.cells.slice(p, p + PHRASE), on = now.split('1').length - 1 <= now.length / 2;
         this.painting = { k, on, id: e.pointerId, done: new Set(), cells: v.decks.map((x) => x.cells) }; cv.setPointerCapture(e.pointerId); paint(t);
       });

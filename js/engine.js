@@ -25,6 +25,7 @@
 // -135, 135 degrees, gain cos(min(distance, 90)) each. Recording taps the
 // stereo mix after the swap - what the headphones hear - as writesf~ does.
 (function () {
+  const FADE = { song: 2.5, skip: 1.2, seek: 0.25, pause: 0.35, stop: 0.9, join: 0.4 }, CURVE = Float32Array.from({ length: 65 }, (_, i) => Math.sin(Math.PI / 2 * i / 64));
   const BASE_DELAY_S = 0.005;
   const ITD_S = 0.0003;
   const RAMP_TAU = 0.012;   // setTargetAtTime time constant; ~40 ms to settle, no clicks at 40 Hz updates
@@ -852,9 +853,9 @@
     _unfade(stem) { if (this.fade) delete this.fade.from[stem]; }
     _gain(stem) { return this.silent(stem) || (this.ducked && this.ducked.has(stem)) ? 0 : this.volume[stem]; }
     // Stems of the song that a deck's stems stand in for (js/decks.js); their mute buttons know nothing of it.
-    duck(stems) {
+    duck(stems) {                            // gradually, as everything
       const was = this.ducked || new Set(); this.ducked = new Set(stems);
-      if (this.ctx) for (const s of this.stems) if (this.nodes[s] && was.has(s) !== this.ducked.has(s)) this._applyLevel(s, false);
+      if (this.ctx) for (const s of this.stems) if (this.nodes[s] && was.has(s) !== this.ducked.has(s)) this._applyLevel(s, false, 0.1);
     }
     _gainNow(stem) {
       const to = this._gain(stem), from = this.fade ? this.fade.from[stem] : undefined;
@@ -866,10 +867,10 @@
       if (over) this.fade = null;
       for (const s in from) if (from[s] !== this._gain(s)) this._applyLevel(s, false);
     }
-    _applyLevel(stem, immediate) {
+    _applyLevel(stem, immediate, tc = 0.02) {
       const g = BRANCH_GAIN * this._gainNow(stem), n = this.nodes[stem];
       for (const p of [n.out.gain, n.qout.gain, n.mlev.gain, n.hallSend.gain]) {
-        if (immediate) p.value = g; else p.setTargetAtTime(g, this.ctx.currentTime, 0.02);
+        if (immediate) p.value = g; else p.setTargetAtTime(g, this.ctx.currentTime, tc);
       }
     }
     // The DJ's fades (js/dj.js), on top of the master volume.
@@ -887,9 +888,9 @@
     /* ---------------- song loading ---------------- */
 
     // song: { name, sampleRate, stems: { stem: [Float32Array L, Float32Array R] } }
-    async loadSong(song) {
-      await this.ensure();
-      this.unload();
+    // What plays goes on until this one is there, and then gives way to it (play, over FADE.song).
+    async loadSong(song, still) {
+      await this.ensure(); if (still && !still()) return null;
       const buffers = {};
       let duration = 0;
       for (const s of this.stems) {
@@ -907,21 +908,45 @@
       // Envelopes are filled in by envelopeOf() the first time precalc mode
       // asks for one - most songs never use it, and computing them all up
       // front cost a noticeable pause on every load.
+      this._leave();
       this.song = { name: song.name, buffers, duration, envelopes: {}, curves: {}, beats: null };
       this.offset = 0;
       this._changed();
       return this.song;
     }
 
-    // Forget the current song (and its buffers) - called before decoding the
-    // next one so two full songs never have to fit in memory at once.
-    unload() {
-      this.next = null;
-      this.stop();
-      for (const s in this.layers) this.setLayer(s, null);
-      this.song = null;
-      this._changed();
+    // Forget the current song (and its buffers).
+    unload() { this._leave(FADE.join); this.song = null; this._changed(); }
+    // Out of the song there is, for another one: it fades away by itself, and the next play() comes up under it.
+    _leave(sec = FADE.song) {
+      const on = this.playing;
+      this._disarmNext(); this.next = null;
+      for (const s in this.layers) this.setLayer(s, null, on ? sec : 0);
+      this._stopSources(on ? sec : 0);
+      this.playing = false; this.held = false; this.offset = 0; this._under = on ? sec : 0;
     }
+    /* Another song is being read, which takes a while: what plays must neither end meanwhile nor take the memory that one
+       needs. Of a big song only the piece that can still be heard is kept (from song.base on), and what is kept goes round. */
+    hold(keep = 90) {
+      if (!this.playing || !this.song || this.held || this.next) return;
+      this.held = true;
+      const song = this.song, sr = this.ctx.sampleRate, bufs = Object.values(song.buffers); let bytes = 0; for (const b of bufs) bytes += b.length * 8;
+      if (bytes > 2e8 && song.base === undefined && song.duration > keep + 30) {
+        const when = Math.ceil((this.ctx.currentTime + 0.4) * sr) / sr, at = this.offset + when - this.startedAt, from = Math.floor(Math.max(0, Math.min(at, song.duration - 20)) * sr) / sr, cut = {};
+        for (const s in song.buffers) {
+          const b = song.buffers[s], a = Math.min(b.length, Math.round(from * b.sampleRate)), n = Math.max(1, Math.min(b.length - a, Math.round(keep * b.sampleRate))), q = this.ctx.createBuffer(2, n, b.sampleRate);
+          for (let ch = 0; ch < 2; ch++) q.copyToChannel(b.getChannelData(Math.min(ch, b.numberOfChannels - 1)).subarray(a, a + n), ch); cut[s] = q;
+        }
+        if (when > this.ctx.currentTime + 0.01) {
+          song.buffers = cut; song.base = from;
+          const old = this.sources; for (const s in old) { old[s].onended = null; try { old[s].stop(when); } catch (e) {} }
+          this.sources = this._startSources(song, when, at);
+        }
+      }
+      for (const s in this.sources) { this.sources[s].onended = null; this.sources[s].loop = true; }
+    }
+    // That song could not be read: this one simply plays on.
+    unhold() { if (!this.held) return; this.held = false; if (this.sources) { for (const s in this.sources) this.sources[s].loop = false; this._watchEnd(); } }
 
     // Stems the loaded song has audio for.
     hasStem(stem) { return !!(this.song && this.song.buffers[stem]); }
@@ -941,20 +966,11 @@
       song.duration = Math.max(song.duration, buf.duration);
       if (this.playing && this.sources) {
         const old = this.sources[stem];
-        if (old) { try { old.onended = null; old.stop(); } catch (e) {} }
-        const src = this.ctx.createBufferSource();
-        src.buffer = buf;
-        src.connect(this.nodes[stem].input);
-        src.start(0, Math.min(this.position(), buf.duration));
-        this.sources[stem] = src;
+        if (old) this._letGo(old, 0.05);
+        this.sources[stem] = this._voice(buf, this.nodes[stem].input, this.ctx.currentTime, Math.min(this.position(), buf.duration), 0.05);
         // the song ends with its longest stem, which may now be another one
-        let longest = null;
-        for (const s in this.sources) {
-          this.sources[s].onended = null;
-          if (!longest || this.sources[s].buffer.duration > longest.buffer.duration) longest = this.sources[s];
-        }
-        const end = longest;
-        end.onended = () => { if (this.sources && Object.values(this.sources).includes(end) && this.playing) this._finished(); };
+        for (const s in this.sources) this.sources[s].onended = null;
+        this._watchEnd();
       }
       this._changed();
       return true;
@@ -1108,13 +1124,10 @@
     playOnline(stem, on) {
       const o = this.online && this.online[stem];
       if (!o) return;
-      if (o.src) { o.src.onended = null; try { o.src.stop(); } catch (e) {} o.src.disconnect(); o.src = null; }
+      if (o.src) { this._letGo(o.src, FADE.join); o.src = null; }
       if (on && o.buffer) {
-        const src = this.ctx.createBufferSource();
-        src.buffer = o.buffer; src.loop = o.loop;
-        src.connect(o.gain);
+        const src = this._voice(o.buffer, o.gain, this.ctx.currentTime, 0, 0.1); src.loop = o.loop;
         src.onended = () => { if (o.src === src) { o.src = null; this._changed(); if (o.onended) o.onended(); } };
-        src.start();
         o.src = src;
       }
       this._changed();
@@ -1303,16 +1316,27 @@
 
     /* ---------------- transport ---------------- */
 
+    /* Nothing starts or stops short: every sound has a fader of its own, and what stops goes on, unseen, while it fades
+       out. FADE: seconds. The rig does the same with two players in Pd (generate_live_patch.py, class Twin). */
+    _voice(buf, to, when, offset, up) {
+      const src = this.ctx.createBufferSource(), g = src.fader = this.ctx.createGain();
+      src.buffer = buf; src.connect(g); g.connect(to);
+      if (up > 0) { const t = Math.max(when, this.ctx.currentTime); g.gain.value = 0; g.gain.setValueCurveAtTime(CURVE, t, up); }
+      src.start(when, offset);
+      return src;
+    }
+    _letGo(src, sec, from = 0) {
+      const t = Math.max(this.ctx.currentTime, from), g = src.fader.gain, v = g.value;
+      src.onended = () => { src.disconnect(); src.fader.disconnect(); };
+      try { if (sec > 0) { g.cancelScheduledValues(t); g.setValueCurveAtTime(CURVE.map((_, i) => v * CURVE[CURVE.length - 1 - i]), t, sec); } src.stop(t + sec); } catch (e) { try { src.stop(); } catch (x) {} }
+    }
     // A song's stems, all from `offset` at the time `when`.
-    _startSources(song, when, offset) {
-      const sources = {};
+    _startSources(song, when, offset, up = 0) {
+      const sources = {}, base = song.base || 0;
       for (const s of this.stems) {
         const buf = song.buffers[s];
         if (!buf) continue;
-        const src = this.ctx.createBufferSource();
-        src.buffer = buf;
-        src.connect(this.nodes[s].input);
-        src.start(when, Math.min(offset, buf.duration));
+        const src = this._voice(buf, this.nodes[s].input, when, Math.max(0, Math.min(offset - base, buf.duration)), up);
         if (song.cut) src.stop(when + Math.max(0, song.cut - offset));
         sources[s] = src;
       }
@@ -1322,54 +1346,56 @@
     play() {
       if (!this.song || this.playing) return;
       // On a whole sample, so a queued song meets this one's last sample exactly.
-      const sr = this.ctx.sampleRate, when = Math.ceil((this.ctx.currentTime + 0.05) * sr) / sr;
+      const sr = this.ctx.sampleRate, when = Math.ceil((this.ctx.currentTime + 0.05) * sr) / sr, up = this._under ? this._under * 0.35 : this.offset > 0 ? 0.08 : 0;
+      this._under = 0;
       this.offset = Math.round(this.offset * sr) / sr;
-      this._run(this._startSources(this.song, when, this.offset), when);
+      this._run(this._startSources(this.song, when, this.offset, up), when);
+      if (this.held) for (const s in this.sources) { this.sources[s].onended = null; this.sources[s].loop = true; }
       this._armNext();
       this._changed();
     }
 
     /* The Decks (js/decks.js; the rig's 270+k / 275+k): a sound as long as the song, played on a stem along with it,
-       wherever the song is. A layer belongs to the song it was made for. */
-    setLayer(stem, buffer) {
+       wherever the song is. A layer belongs to the song it was made for. What it played before goes on until the new one is there. */
+    setLayer(stem, buffer, sec = FADE.join) {
       const was = this.layers[stem]; if (!was && !buffer) return;
       let l = was;
       if (!l) { l = this.layers[stem] = { buffer: null, song: null, src: null, gain: this.ctx.createGain() }; l.gain.gain.value = 0; l.gain.connect(this.nodes[stem].input); }
-      this._stopLayer(l); l.buffer = buffer; l.song = buffer ? this.song : null;
-      if (buffer && this.playing) this._startLayer(l);
+      this._stopLayer(l, sec); l.buffer = buffer; l.song = buffer ? this.song : null;
+      if (buffer && this.playing) this._startLayer(l, sec * 0.35);
     }
     setLayerGain(stem, gain, ms) {
       const l = this.layers[stem]; if (!l) return;
       const g = l.gain.gain, t = this.ctx.currentTime; g.cancelScheduledValues(t); g.setTargetAtTime(gain, t, Math.max(0.001, ms / 3000));
     }
-    _startLayer(l) {
+    _startLayer(l, up = 0) {
       if (!l.buffer || l.song !== this.song) return;
       const t = Math.max(this.startedAt, this.ctx.currentTime + 0.03), at = this.offset + (t - this.startedAt);
       if (at >= l.buffer.duration) return;
-      l.src = this.ctx.createBufferSource(); l.src.buffer = l.buffer; l.src.connect(l.gain); l.src.start(t, at);
+      l.src = this._voice(l.buffer, l.gain, t, at, up);
     }
-    _stopLayer(l) { if (l.src) { try { l.src.stop(); } catch (e) {} l.src.disconnect(); l.src = null; } }
+    _stopLayer(l, sec = 0) { if (l.src) { this._letGo(l.src, sec); l.src = null; } }
 
     _run(sources, when) {
       this.sources = sources;
-      let longest = null;
-      for (const s in sources) if (!longest || sources[s].buffer.duration > longest.buffer.duration) longest = sources[s];
-      // Stems from different files need not be the same length, so the song
-      // ends when its longest stem does - ending on whichever came first
-      // cut the song short and left the longer stems playing underneath the
-      // next one.
-      if (longest) {
-        const src = longest;
-        src.onended = () => { if (this.sources && Object.values(this.sources).includes(src) && this.playing) this._finished(); };
-      }
       this.startedAt = when;
       this.playing = true;
-      for (const s in this.layers) { this._stopLayer(this.layers[s]); this._startLayer(this.layers[s]); }
+      this._watchEnd();
+      for (const s in this.layers) { this._stopLayer(this.layers[s], FADE.seek); this._startLayer(this.layers[s], this.offset > 0 ? FADE.seek * 0.35 : 0); }
+    }
+    // Stems from different files need not be the same length, so the song
+    // ends when its longest stem does - ending on whichever came first
+    // cut the song short and left the longer stems playing underneath the
+    // next one.
+    _watchEnd() {
+      let longest = null; const sources = this.sources;
+      for (const s in sources) if (!longest || sources[s].buffer.duration > longest.buffer.duration) longest = sources[s];
+      if (longest) longest.onended = () => { if (this.sources && Object.values(this.sources).includes(longest) && this.playing) this._finished(); };
     }
 
     /* A song that follows the one in the player without a gap (the DJ's mix, js/djweb.js). Songs here are as
        loadSong leaves them in this.song, all stems equally long. onSwap: called once it is the one that plays. */
-    async playBuffers(song) { await this.ensure(); this.unload(); this.song = song; this.play(); }
+    async playBuffers(song) { await this.ensure(); this._leave(); this.song = song; this.play(); }
     // at: it takes over there, seconds into the song that plays, instead of at its end.
     queueSong(song, onSwap, at) {
       this._disarmNext();
@@ -1387,7 +1413,7 @@
     toNext(sec) {
       if (!this.next) return false;
       const was = this.playing;
-      this._stopSources(); this.playing = false;
+      const n = this.next; this.next = null; this._disarmNext(n); this._stopSources(FADE.skip); this.playing = false; this.next = n; if (was) this._under = FADE.skip;
       this._takeNext(); this.offset = sec;
       if (was) this.play(); else this._changed();
       return true;
@@ -1399,8 +1425,7 @@
       if (when < this.ctx.currentTime + 0.02) return;      // too late to be exact: _finished starts it
       n.when = when; n.sources = this._startSources(n.song, when, 0);
     }
-    _disarmNext() {
-      const n = this.next;
+    _disarmNext(n = this.next) {
       if (!n || !n.sources) return;
       for (const s in n.sources) { try { n.sources[s].stop(); } catch (e) {} }
       n.sources = null;
@@ -1410,23 +1435,24 @@
     pause() {
       if (!this.playing) return;
       this.offset = this.position();
-      this._stopSources();
+      this._stopSources(FADE.pause);
       this.playing = false;
       this._changed();
     }
 
     stop() {
-      this._stopSources();
+      this._stopSources(FADE.stop);
       this.playing = false;
       this.offset = 0;
       this._changed();
     }
 
     seek(sec) {
-      const was = this.playing;
-      if (was) this._stopSources();
+      const was = this.playing, song = this.song;
+      if (song && song.base !== undefined && (sec < song.base || sec > song.base + Math.max(...Object.values(song.buffers).map((b) => b.duration)))) { if (this.onNeedWhole) this.onNeedWhole(sec); return; }
+      if (was) { this._stopSources(FADE.seek); this._under = FADE.seek; }
       this.playing = false;
-      this.offset = Math.max(0, Math.min(sec, this.song ? this.song.duration : 0));
+      this.offset = Math.max(0, Math.min(sec, song ? song.duration : 0));
       if (was) this.play(); else this._changed();
     }
 
@@ -1436,11 +1462,11 @@
       return Math.min(this.offset + Math.max(0, this.ctx.currentTime - this.startedAt), this.song.duration);
     }
 
-    _stopSources() {
+    _stopSources(sec = 0) {
       this._disarmNext();
-      for (const s in this.layers) this._stopLayer(this.layers[s]);
+      for (const s in this.layers) this._stopLayer(this.layers[s], sec);
       if (!this.sources) return;
-      for (const s in this.sources) { try { this.sources[s].onended = null; this.sources[s].stop(); } catch (e) {} }
+      for (const s in this.sources) this._letGo(this.sources[s], sec);
       this.sources = null;
     }
 

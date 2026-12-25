@@ -486,7 +486,9 @@ How to act:
       this.host.pause(); await new Promise((r) => setTimeout(r, 300));
       if (this.set === s) this.end(text);
     }
+    _smooth() { return !!this.host.smooth && this.host.smooth(); }
     async _skipMix(s) {
+      if (this._smooth()) { if (!s.mix.skip()) this.note('The next song is still being prepared.'); else this._tick(); return; }     // the player goes over by itself
       s.phase = 'skip'; await this._ramp(0, 500);
       if (this.set !== s) return;
       const went = s.mix.skip();
@@ -507,7 +509,7 @@ How to act:
         return { ok: 'next: ' + s.songs[s.i + 1].title };
       }
       const pos = this.host.now().position;
-      if (s.phase === 'play') {
+      if (s.phase === 'play' && !this._smooth()) {
         // Out over two seconds from here, from whatever level it is at now.
         const g = gainAt(s.plan, pos);
         s.plan = { start: s.plan.start, in: 0, end: pos + 2 * g, out: 2 };
@@ -535,11 +537,13 @@ How to act:
         this.note('The set is over.');
         return;
       }
-      this._setGain(0);
-      const song = s.songs[s.i];
+      const song = s.songs[s.i], smooth = this._smooth();
+      if (!smooth) this._setGain(0);
       s.phase = 'load'; s.at = Date.now();
       s.plan = plan(song, s.i === 0, s.seconds);
-      this.host.play(song.name);
+      // The song before plays on until this one takes over: no fades to silence, and it starts where it should.
+      if (smooth) { s.plan.end -= Math.min(3, s.plan.out); s.plan.smooth = true; }
+      this.host.play(song.name, smooth ? s.plan.start : 0);
       this.host.changed();
     }
 
@@ -560,7 +564,8 @@ How to act:
         }
         const n = this.host.now(), song = s.songs[s.i], here = n.song === song.name, waited = Date.now() - s.at;
         if (s.phase === 'load') {
-          if (here && n.playing && n.position < 5 && waited > 500) {
+          if (s.plan.smooth && here && n.playing && waited > 300 && n.position >= s.plan.start - 1 && n.position < s.plan.start + 15) s.phase = 'play';
+          else if (here && n.playing && !s.plan.smooth && n.position < 5 && waited > 500) {
             if (s.plan.start > 0) { this.host.seek(s.plan.start); s.phase = 'seek'; s.at = Date.now(); }
             else s.phase = 'play';
           } else if (waited > LOAD_MS) { this.note(song.title + ' did not start, so it was left out.'); if (this.set === s) this._next(); }
@@ -569,7 +574,7 @@ How to act:
         if (!here) { this.end('Another song was picked, so the mix stopped here.'); return; }
         if (s.phase === 'seek') { if (waited > 600) s.phase = 'play'; return; }
         if (n.position >= s.plan.end) { this._next(); return; }
-        this._setGain(gainAt(s.plan, n.position));
+        if (!s.plan.smooth) this._setGain(gainAt(s.plan, n.position));
       } catch (e) { this.end('The mix stopped: ' + (e.message || e)); }
     }
 

@@ -1711,28 +1711,30 @@ async function loadSongIndex(i, autoplay, startAt, keepSetup) {
   const song = songs[i];
   // Already in memory (clicking the current song, or a one-song list
   // looping at its end): restart it instead of decoding it all again.
-  if (song === loadedSong && engine.song && !loading) {
+  if (song === loadedSong && engine.song && !loading && engine.song.base === undefined) {
     songIndex = i;
-    engine.seek(0);
+    engine.seek(startAt || 0);
     if (autoplay && !engine.playing) engine.play();
     renderSongs(); refreshTransportButtons();
     return;
   }
-  const seq = ++loadSeq;
+  const seq = ++loadSeq, was = loading ? loading.was : { song: loadedSong, index: songIndex };
   songIndex = i;
   song.loadError = null;
-  loading = { song, pct: 0, autoplay: !!autoplay };
-  // Let go of the previous song before decoding this one: two long
+  loading = { song, pct: 0, autoplay: !!autoplay, was };
+  // The song that plays goes on until this one is there; what is not needed of it is let go of (engine.hold): two long
   // multichannel songs in memory at once is what gets a phone tab killed.
   loadedSong = null;
-  engine.unload();
+  if (engine.playing) engine.hold(isPhone ? 45 : 90); else engine.unload();
   songHint.textContent = '';
   renderSongs(); refreshTransportButtons();
   try {
-    const decoded = await SSSongs.decodeSong(song, engine, (x) => { if (seq === loadSeq) showLoadProgress(x); });
+    const early = nextUp && nextUp.song === song ? nextUp.decoded : null; nextUp = null;
+    const decoded = (early && await early) || await SSSongs.decodeSong(song, engine, (x) => { if (seq === loadSeq) showLoadProgress(x); });
     if (seq !== loadSeq) return; // a newer selection superseded this one
-    const loaded_ = await engine.loadSong(decoded);
-    if (seq !== loadSeq) { if (engine.song === loaded_) engine.unload(); return; }
+    const here = engine.position() + (engine.playing ? 0.05 : 0);      // the same song once more: from where it has got to
+    const loaded_ = await engine.loadSong(decoded, () => seq === loadSeq);
+    if (!loaded_) return;
     song.duration = loaded_.duration;
     loadedSong = song;
     const play = loading.autoplay;
@@ -1740,18 +1742,38 @@ async function loadSongIndex(i, autoplay, startAt, keepSetup) {
     // A song change loads that song's setup, as on the rig.
     if (!keepSetup) applySongSetup(song.name);
     if (decoded.fallback) { toast(song.name + ': ' + decoded.fallback + ' - playing the original as one sound. Start SpatialStage Helper for the stems.', 5200); checkHelper(); }
-    if (startAt) engine.seek(startAt);
+    if (startAt) engine.seek(startAt === 'here' ? here : startAt);
     renderSongs(); refreshTransportButtons(); refreshCards(); requestRadar();
     if (play) engine.play();
   } catch (e) {
     if (seq !== loadSeq) return;
     loading = null;
+    // What played before simply plays on.
+    if (engine.playing && was && was.song) { engine.unhold(); loadedSong = was.song; songIndex = songs.indexOf(was.song) >= 0 ? songs.indexOf(was.song) : was.index; }
     song.loadError = 'Could not load: ' + e.message;
     renderSongs(); refreshTransportButtons();
     songHint.textContent = 'Could not load ' + song.name + ': ' + e.message;
     if (song.kind === 'helper') checkHelper();
   }
 }
+
+// The next song is read while this one still plays, so that at its end one goes over into the other. A phone has no memory
+// for both: there the rest of this one is all that is kept of it.
+let nextUp = null;                 // { song, decoded: a promise }
+const READ_AHEAD_S = 30, OVER_S = 2.6;
+setInterval(() => {
+  if (!engine.playing || !engine.song || loading || engine.next || (dj.set && dj.set.phase !== 'prepare') || dj.adding || !songs.includes(loadedSong)) { if (nextUp && !engine.playing) nextUp = null; return; }
+  const left = engine.song.duration - engine.position(), next = songs[(songs.indexOf(loadedSong) + 1) % songs.length];
+  if (left > READ_AHEAD_S || engine.song.duration < 8) { nextUp = null; return; }
+  if (next === loadedSong) return;                                                       // goes round, in onEnded
+  if (!nextUp || nextUp.song !== next) {
+    if (left < OVER_S) return;
+    if (isPhone) engine.hold(READ_AHEAD_S + 5);
+    const up = nextUp = { song: next, ready: false, decoded: SSSongs.decodeSong(next, engine, () => {}).then((d) => { up.ready = true; return d; }, () => null) };
+  }
+  if (left <= OVER_S && nextUp.ready) loadSongIndex(songs.indexOf(next), true);
+}, 200);
+engine.onNeedWhole = (sec) => { if (!loading && songs.includes(loadedSong)) loadSongIndex(songs.indexOf(loadedSong), engine.playing, sec, true); };
 
 function removeSong(i) {
   const song = songs[i];
@@ -2230,7 +2252,7 @@ function applySplit(song, meta) {
   if (song === loadedSong || (loading && loading.song === song)) {
     const pos = engine.position(), was = engine.playing || !!(loading && loading.autoplay);
     loadedSong = null;
-    loadSongIndex(songs.indexOf(song), was, pos, true);
+    loadSongIndex(songs.indexOf(song), was, engine.playing ? 'here' : pos, true);
   }
   // Kit parts next, if asked for and this was a plain split.
   if (!gotParts && helperPrefs.parts && canSplitParts(song)) queueSplit(song, true, true);
@@ -2287,7 +2309,7 @@ engine.onStateChange = () => {
   // the beat analysis reports progress through here
   if (activeSpatialStem && spatial[activeSpatialStem].fftMode === 6 && !beatBlock.hidden) beatsHintEl.textContent = beatsHintText(spatial[activeSpatialStem]);
 };
-engine.onEnded = () => { if (songs.length) loadSongIndex((songIndex + 1) % songs.length, true); };
+engine.onEnded = () => { if (loading) loading.autoplay = true; else if (songs.length) loadSongIndex((songIndex + 1) % songs.length, true); };
 
 // Keep playing across a skip if we were playing, or were about to be.
 const wantsPlay = () => engine.playing || !!(loading && loading.autoplay);
@@ -2295,7 +2317,7 @@ prevBtn.addEventListener('click', () => {
   if (!songs.length) return;
   // Like any player: back to the top of this song first, previous song on
   // a second press.
-  if (engine.song && engine.position() > 3) engine.seek(0);
+  if (engine.song && !loading && engine.position() > 3) engine.seek(0);
   else loadSongIndex(songIndex < 0 ? 0 : (songIndex - 1 + songs.length) % songs.length, wantsPlay());
   buzz(15);
 });
@@ -2303,8 +2325,8 @@ nextBtn.addEventListener('click', () => { if (songs.length) loadSongIndex(songIn
 stopBtn.addEventListener('click', () => { engine.stop(); buzz(15); });
 playPauseBtn.addEventListener('click', async () => {
   await engine.ensure();
-  if (engine.playing) engine.pause();
-  else if (engine.song) engine.play();
+  if (engine.playing) { engine.pause(); if (loading) loading.autoplay = false; }
+  else if (engine.song && !loading) engine.play();
   else if (loading) { loading.autoplay = true; toast('Will play as soon as ' + loading.song.name + ' has loaded'); }
   else if (songs.length) loadSongIndex(songIndex < 0 ? 0 : songIndex, true);
   else nudgeAddSongs();
@@ -3875,7 +3897,8 @@ const dj = new SSDJ.DJ({
   mix: djMix,
   songs: async () => { djLearn(); return songs.map((s) => Object.assign({ name: s.name, title: s.name, duration: s.duration || null, unsplit: canSplit(s) }, djKnown[djId(s)])); },
   now: () => ({ song: loadedSong ? loadedSong.name : null, playing: engine.playing, position: engine.song ? engine.position() : 0 }),
-  play: (name) => { const i = songs.findIndex((s) => s.name === name); if (i >= 0) loadSongIndex(i, true); },
+  play: (name, at) => { const i = songs.findIndex((s) => s.name === name); if (i >= 0) loadSongIndex(i, true, at); },
+  smooth: () => true,
   seek: (s) => engine.seek(s),
   pause: () => engine.pause(),
   gain: (g) => engine.setDjGain(g),
@@ -3895,35 +3918,40 @@ const deckInfo = new Map(), deckWaves = new Map();
 let deckWork = 0, deckIds = 0;
 const deckKeep = (map, k, v, most) => { map.delete(k); map.set(k, v); if (map.size > most) map.delete(map.keys().next().value); return v; };
 // A song's info; with stems: also those of it, as { rate, frames, st }.
-async function deckLook(name, stems) {
-  const song = songs.find((s) => s.name === name); if (!song) throw new Error('it is not in the list');
+// A piece of the DJ's mix is no song of the list: it goes by a name of its own, and is what the player holds.
+const mixIds = new WeakMap(); let mixCount = 0;
+const mixId = (song) => { if (!mixIds.has(song)) mixIds.set(song, 'mix piece ' + ++mixCount); return mixIds.get(song); };
+const isMix = () => !!engine.song && !songs.some((s) => s.name === engine.song.name);
+async function deckLook(name, stems, strict) {
+  const piece = isMix() && mixId(engine.song) === name, song = piece ? { name } : songs.find((s) => s.name === name); if (!song) throw new Error('it is not in the list');
   let info = deckInfo.get(name); if (info && !stems) return { info };
-  const d = engine.song && engine.song.name === name && Object.keys(engine.song.buffers).length ? { sampleRate: Object.values(engine.song.buffers)[0].sampleRate, stems: Object.fromEntries(Object.entries(engine.song.buffers).map(([s, b]) => [s, [b.getChannelData(0).slice(), b.getChannelData(1).slice()]])) } : await djDecode(song);
-  if (d.fallback) throw new Error(d.fallback);
-  const src = SSDJWeb.source(d), want = SSDJMix.STEMS.map((s) => !stems || stems.includes(s));
+  if (info && stems) stems = SSDJMash.audible(info.facts, stems, strict);
+  const d = engine.song && (piece || engine.song.name === name) && engine.song.base === undefined && Object.keys(engine.song.buffers).length ? { sampleRate: Object.values(engine.song.buffers)[0].sampleRate, stems: Object.fromEntries(Object.entries(engine.song.buffers).map(([s, b]) => [s, [b.getChannelData(0).slice(), b.getChannelData(1).slice()]])) } : await djDecode(song);
+  const src = SSDJWeb.source(d); let want = SSDJMix.STEMS.map((s) => !stems || stems.includes(s));
   // Whole buffers of their own, so they can be handed to the worker and back.
   let st = src.st.map((s, i) => { if (!s || (info && !want[i])) return null; const own = (a) => (a.byteLength === a.buffer.byteLength ? a : a.slice()), L = own(s.L); let R = own(s.R); if (R.buffer === L.buffer) R = R.slice(); return [L, R]; });
   if (!info) {
     const r = await SSDJWeb.work({ op: 'look', keep: !!stems, src: { st, rate: src.rate, frames: src.frames } }, st.filter(Boolean).flat().map((a) => a.buffer));
     info = deckKeep(deckInfo, name, r.info, 300); info.wave = name + '#' + ++deckIds; deckKeep(deckWaves, info.wave, r.wave, 12); st = r.st;
-    if (!djFacts[djId(song)]) { djFacts[djId(song)] = info.facts; setPref('djFacts', djFacts); }
+    if (stems) { stems = SSDJMash.audible(info.facts, stems, strict); want = SSDJMix.STEMS.map((s) => stems.includes(s)); }
+    if (!piece && !d.fallback && !djFacts[djId(song)]) { djFacts[djId(song)] = info.facts; setPref('djFacts', djFacts); }
   }
-  return { info, src: stems && { rate: src.rate, frames: src.frames, st: st.map((s, i) => (want[i] ? s : null)) } };
+  return { info, stems, src: stems && { rate: src.rate, frames: src.frames, st: st.map((s, i) => (want[i] ? s : null)) } };
 }
 const deckBusy = async (f) => { deckWork++; try { return await f(); } finally { deckWork--; } };
 const decks = new SSDecks.Decks({
   songs: async () => songs.map((s) => ({ name: s.name, title: s.name, duration: s.duration || null, unsplit: canSplit(s) })),
-  now: () => ({ song: engine.song && !loading ? engine.song.name : null, playing: engine.playing, position: engine.song ? engine.position() : 0 }),
+  now: () => ({ song: engine.song ? engine.song.name : null, id: isMix() ? mixId(engine.song) : undefined, mix: isMix(), playing: engine.playing, position: engine.song ? engine.position() : 0 }),
   facts: (name) => djFactsOf(name),
   look: (name) => deckBusy(async () => { let { info } = await deckLook(name); if (!deckWaves.has(info.wave)) { deckInfo.delete(name); ({ info } = await deckLook(name)); } return { info, wave: info.wave }; }),
-  render: (k, { base, from, stems, move, avoid, after }) => deckBusy(async () => {
-    const B = (await deckLook(base)).info, g = await deckLook(from, stems), wave = 'deck' + k + '#' + ++deckIds;
-    const r = await SSDJWeb.work({ op: 'layer', src: g.src, info: g.info, base: B, stems, move, avoid, from: after }, g.src.st.filter(Boolean).flat().map((a) => a.buffer));
+  render: (k, { base, from, stems, move, avoid, after, soon, strict }) => deckBusy(async () => {
+    const B = (await deckLook(base)).info, g = await deckLook(from, stems, strict), wave = 'deck' + k + '#' + ++deckIds;
+    const r = await SSDJWeb.work({ op: 'layer', src: g.src, info: g.info, base: B, stems: g.stems, move, avoid, from: after, soon }, g.src.st.filter(Boolean).flat().map((a) => a.buffer));
     const sound = engine.ctx.createBuffer(2, r.audio[0].length, B.rate); r.audio.forEach((a, c) => sound.copyToChannel(a, c));
     deckKeep(deckWaves, wave, r.wave, 12);
-    return { move: r.move, cells: r.cells, shift: r.shift, change: r.change, wave, sound };
+    return { move: r.move, cells: r.cells, shift: r.shift, change: r.change, loose: r.loose, stems: g.stems, wave, sound };
   }),
-  arm: (k, sound) => engine.setLayer(INPUT_STEMS[k], sound),
+  arm: (k, sound, over) => { if (!over || engine.layers[INPUT_STEMS[k]] && engine.layers[INPUT_STEMS[k]].song === engine.song) engine.setLayer(INPUT_STEMS[k], sound); },
   level: (k, gain, ms) => engine.setLayerGain(INPUT_STEMS[k], gain, ms),
   duck: (stems) => engine.duck(stems.flatMap((s) => (s === 'drums' ? ['drums', ...DRUM_PARTS] : [s]))),
   show: (k) => { addInputStem(INPUT_STEMS[k]); },
