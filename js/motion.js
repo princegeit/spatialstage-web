@@ -222,7 +222,7 @@
     }
 
     // The preset and FFT sources for this tick: returns the preset's azimuth and leaves the FFT's
-    // in this.fftAz. Shared with FxMotion, which turns an effect's knob with the same sources.
+    // in this.fftAz.
     _sources(dt, engine, motion) {
       const p = this.params;
       // --- preset-source: 0 circle, 1 sine ---
@@ -402,42 +402,20 @@
     }
   }
 
-  // The Effects menu's motion (js/effects.js): the same sources, blend and smoothing as a stem's
-  // motion, but the angle it ends at turns the stem's effect knob (front = 0, behind = 1) instead
-  // of moving the stem. ctl 'spatial' = FFT / presets; 'phone' / 'cam' = the turn those send
-  // (this.phone, fed by the page); null = the knob rests at `base`. Nothing runs with no effect.
-  class FxMotion extends StemMotion {
+  // A stem's effect knob (js/effects.js): the angle of the stem it is driven by, as that stem is heard now.
+  class FxKnob {
     constructor(stem, index, stemCount) {
-      super(stem, index, stemCount);
-      this.params = SSEffects.defaults(index, stemCount);
+      this.stem = stem; this.stemCount = stemCount;
+      this.params = SSEffects.defaults(index);
       this.knob = -1;          // last value given to the engine (-1: none yet)
-      this.az = 0;             // the knob's angle, for the menu's dial
     }
     set(param, value) {
       const v = SSEffects.clean(param, value, this.stemCount);
-      if (v === undefined) return;
-      this.params[param] = Array.isArray(v) ? v.slice() : v;
-      if (param === 'smoothing' || param === 'smoothingMode') {
-        this.smoothingNow = this.params.smoothing;
-        this.finalSmooth.k = this.smoothingNow;
-      }
+      if (v !== undefined) this.params[param] = v;
     }
-    fftContributes() { return this.params.ctl === 'spatial' && super.fftContributes(); }
-    tick(dt, engine, motion) {
-      const p = this.params;
-      if (!p.fx) return;
-      this.tickCount++;
-      let az;
-      if (!p.ctl) {
-        this.finalSmooth.snap(0);
-        az = p.base;
-      } else {
-        const target = p.ctl === 'spatial' ? this._blend(this._sources(dt, engine, motion)) : this.phone;
-        if (p.smoothingMode === 1 || p.smoothingMode === 2) { if (this.tickCount % 2 === 0) this._levelSmoothing(engine); }
-        az = wrap180(this.finalSmooth.tick(target) + p.base);
-      }
-      this.az = az;
-      const k = SSEffects.knobOf(az);
+    tick(engine, motion) {
+      if (!SSEffects.isOn(this.params)) return;
+      const k = SSEffects.knobOf(SSEffects.angleFor(this.params, (i) => motion.stems[engine.stems[i]].effective));
       if (Math.abs(k - this.knob) > 0.0005) { this.knob = k; engine.setFxKnob(this.stem, k); }
     }
   }
@@ -452,7 +430,7 @@
         // Until the first tick, show each stem at its home position rather
         // than piled up at 0 deg.
         this.stems[s].own = this.stems[s].effective = engine.geometry[s].azimuth;
-        this.fx[s] = new FxMotion(s, i, engine.stems.length);
+        this.fx[s] = new FxKnob(s, i, engine.stems.length);
       });
       this.perf = SSPerform.defaults();                         // Perform's settings: not saved, a reload starts without it
       this.performer = new SSPerform.Perform(engine.stems);
@@ -480,7 +458,7 @@
       for (const s of engine.stems) this.stems[s].finish(dt, engine, engine.geometry[s].azimuth, over[s]);
       engine.setRoom(P.room);
       engine.fadeTick();
-      for (const s of engine.stems) this.fx[s].tick(dt, engine, this);
+      for (const s of engine.stems) this.fx[s].tick(engine, this);
       if (this.instruments) this.instruments.tick(dt);           // their sound follows where their stem is now (synthweb.js)
       if (this.onTick) this.onTick();
     }
@@ -549,8 +527,6 @@
     restore(snap) {
       for (const s in snap) if (this.stems[s]) for (const k in snap[s]) this.setParam(s, k, snap[s][k]);
     }
-    // Effects (FxMotion): the turn a phone or the camera gives the knob, and its settings.
-    setFxPhone(stem, deg) { this.fx[stem].phone = deg; }
     setFxParam(stem, param, value) { this.fx[stem].set(param, value); }
     fxSnapshot() {
       const o = {};

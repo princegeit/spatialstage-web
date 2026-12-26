@@ -168,9 +168,8 @@ const stage = SSStage.create({
   show: () => { if (window.railShow) railShow('stemCol'); },
   library: () => decks.library(), songs: () => songs.map((s) => ({ name: s.name, title: s.name, duration: s.duration || null })),
 });
-// An effect nothing turns the knob of stands still: it is given the motion of the Spatial menu.
 function pickEffect(s, id) {
-  sendFx(s, 'fx', id); if (id && !fxSt[s].ctl) sendFx(s, 'ctl', 'spatial');
+  sendFx(s, 'fx', id);
   refreshFxPanel(); refreshCards();
 }
 
@@ -387,7 +386,6 @@ function dragStem(stem, deg) {
 // the slider and the radar ring (no `via`) turn every armed stem.
 function rotateArmedBy(d, via, only) {
   if (!d) return;
-  if (via) rotateFxBy(d, via, only);
   for (const stem of selectedStems) {
     if (via && ctl[stem] !== via) continue;
     if (only && !only.includes(stem)) continue;   // a paired phone with its own stems
@@ -753,15 +751,27 @@ function openSpatialPanel(stem) {
 }
 $('spatialCloseBtn').addEventListener('click', () => { if (activeSpatialStem) openSpatialPanel(activeSpatialStem); });
 
-// The SPATIAL and LED panels live in a side column (a left drawer on a
-// narrower desktop, a bottom sheet on a phone) so they open beside the cards
-// instead of under all of them.
+// The menus share one place, over the right edge of the page (a whole screen on a phone), one at a time: the
+// one just opened closes the one that was there.
+let sideMenu = '', sideBusy = false;
 function syncSideCol() {
-  const stemPanel = activeSpatialStem !== null || activeLedStem !== null || activeExtStem !== null || activeFxStem !== null || synthOpen();
-  if (stemPanel && sepOpen) { sepOpen = false; $('sepPanel').hidden = true; }   // one of them was just opened: it takes Live separate's place
-  const open = stemPanel || sepOpen;
-  $('sideCol').hidden = !open;
-  $('app').classList.toggle('has-side', open);
+  if (sideBusy) return;                 // closing an instrument's panel calls this again
+  const menus = {
+    spatial: [activeSpatialStem !== null, () => { activeSpatialStem = null; spatialPanel.hidden = true; }],
+    effect: [activeFxStem !== null, () => { activeFxStem = null; fxPanel.hidden = true; }],
+    input: [activeExtStem !== null, () => { activeExtStem = null; extPanel.hidden = true; }],
+    led: [activeLedStem !== null, () => { activeLedStem = null; ledPanel.hidden = true; }],
+    synth: [synthOpen(), () => synthUi.close()],
+    sep: [sepOpen, () => { sepOpen = false; $('sepPanel').hidden = true; }],
+  };
+  const open = Object.keys(menus).filter((m) => menus[m][0]), now = open.find((m) => m !== sideMenu) || open[0] || '';
+  sideBusy = true;
+  for (const m of open) if (m !== now) menus[m][1]();
+  sideBusy = false;
+  const el = $('sideCol');
+  el.hidden = !now;
+  if (now !== sideMenu) el.scrollTop = 0;
+  sideMenu = now;
   if (typeof railSync === 'function') railSync();
 }
 
@@ -834,7 +844,64 @@ function refreshSpatialPanel() {
   if (!beingTouched(spatialBaseEl)) spatialBaseEl.value = pos;
   $('spatialBaseOut').textContent = pos + '°';
   smoothingSliderEl.value = st.smoothing; $('smoothingOut').textContent = st.smoothing.toFixed(2);
+  refreshBand();
   refreshEventRows();
+}
+
+// Band that moves (js/effects.js BAND_*): Off or a preset; From / To set any band, 20 Hz - 20 kHz on a
+// log scale. Only that band of the stem follows its motion; the rest stays at front centre.
+const mvBandListenRow = $('mvBandListenRow');
+const mvBandRow = $('mvBandRow'), mvBandLoEl = $('mvBandLo'), mvBandHiEl = $('mvBandHi');
+const bandPos = (hz) => Math.round(1000 * Math.log(hz / 20) / Math.log(1000));
+const bandHz = (v) => Math.round(20 * Math.pow(1000, v / 1000));
+const fmtHz = (hz) => hz >= 1000 ? (hz / 1000).toFixed(hz >= 10000 ? 0 : 1) + ' kHz' : hz + ' Hz';
+[{ name: 'Off' }, ...SSEffects.BAND_PRESETS].forEach((b, k) => {
+  const el = document.createElement('button');
+  el.className = 'seg-btn'; el.dataset.value = k - 1; el.textContent = b.name;
+  el.title = b.lo ? fmtHz(b.lo) + ' to ' + fmtHz(b.hi) + ' moves' : 'the whole stem moves';
+  mvBandRow.appendChild(el);
+});
+bindSegRow(mvBandRow, (v) => {
+  const stem = activeSpatialStem;
+  if (!stem) return;
+  if (v < 0) { sendFx(stem, 'bandOn', 0); sendFx(stem, 'bandListen', 0); }
+  else { const b = SSEffects.BAND_PRESETS[v]; sendFx(stem, 'bandLo', b.lo); sendFx(stem, 'bandHi', b.hi); sendFx(stem, 'bandOn', 1); }
+  refreshBand();
+});
+for (const [el, param] of [[mvBandLoEl, 'bandLo'], [mvBandHiEl, 'bandHi']]) {
+  el.addEventListener('input', () => {
+    const stem = activeSpatialStem;
+    if (!stem) return;
+    const st = fxSt[stem];
+    let hz = bandHz(Number(el.value));
+    // From stays at least a third of an octave below To.
+    hz = param === 'bandLo' ? Math.min(hz, Math.round(st.bandHi / 1.26)) : Math.max(hz, Math.round(st.bandLo * 1.26));
+    sendFx(stem, param, hz);
+    if (!st.bandOn) sendFx(stem, 'bandOn', 1);
+    refreshBand();
+  });
+}
+bindSegRow(mvBandListenRow, (v) => { if (activeSpatialStem) { sendFx(activeSpatialStem, 'bandListen', v); refreshBand(); } });
+// What the band holds, in words, and a warning when it is too low or too narrow to carry much.
+function bandHint(st) {
+  const lo = Math.min(st.bandLo, st.bandHi), hi = Math.max(st.bandLo, st.bandHi);
+  let t = fmtHz(lo) + ' to ' + fmtHz(hi) + ' follows the motion; the rest stays in front, centred. You hear the split only while the stem is away from the front. Moving only / Still only play one part alone.';
+  if (hi <= 60) t = 'Almost nothing in most stems lives below 60 Hz: with this band nearly all of the stem stays still. ' + t;
+  else if (hi / lo < 2) t = 'This band is under an octave wide, so very little of the stem moves. ' + t;
+  return t;
+}
+function refreshBand() {
+  if (!activeSpatialStem) return;
+  const st = fxSt[activeSpatialStem];
+  setSegActive(mvBandListenRow, st.bandListen);
+  $('mvBandHint').textContent = bandHint(st);
+  const k = SSEffects.BAND_PRESETS.findIndex((b) => b.lo === st.bandLo && b.hi === st.bandHi);
+  mvBandRow.querySelectorAll('.seg-btn').forEach((b) => b.classList.toggle('active', Number(b.dataset.value) === (!st.bandOn ? -1 : k >= 0 ? k : -2)));   // -2: a custom band, no button lit
+  $('mvBandBlock').hidden = !st.bandOn;
+  if (!beingTouched(mvBandLoEl)) mvBandLoEl.value = bandPos(st.bandLo);
+  if (!beingTouched(mvBandHiEl)) mvBandHiEl.value = bandPos(st.bandHi);
+  $('mvBandLoOut').textContent = fmtHz(st.bandLo);
+  $('mvBandHiOut').textContent = fmtHz(st.bandHi);
 }
 
 /* ---------------- sound events (js/events.js) ---------------- */
@@ -912,37 +979,22 @@ function refreshEventNow() {
   tag.classList.toggle('flash', !!(ev && ev.flash));
 }
 
-/* ---------------- effects (js/effects.js; motion.js FxMotion; engine.setEffect) ---------------- */
+/* ---------------- effects (js/effects.js; motion.js FxKnob; engine.setEffect) ---------------- */
 
-// The Effects menu: Motion control's menu again, but the motion turns an effect's knob on the stem
-// (front = knob at minimum, behind = maximum) and the stem stays where it is. Kept in this browser.
-// The rig page has the same menu, run by the bridge and Pd (bridge/public/index.html).
-const fxPanel = $('fxPanel'), fxTypeRow = $('fxTypeRow'), fxCtlRow = $('fxCtlRow'), fxStemRow = $('fxStemRow');
-const fxSourceRow = $('fxSourceRow'), fxFftModeRow = $('fxFftModeRow'), fxFftSrcRow = $('fxFftSrcRow'), fxPresetModeRow = $('fxPresetModeRow');
-const fxSmoothingModeRow = $('fxSmoothingModeRow');
-const fxBeatRows = { beatEvery: $('fxBeatEveryRow'), beatSteps: $('fxBeatStepsRow'), beatPattern: $('fxBeatPatternRow'), beatFollow: $('fxBeatFollowRow'), beatSense: $('fxBeatSenseRow') };
-const fxMixEl = $('fxMix'), fxTs2El = $('fxTs2'), fxPresetRateEl = $('fxPresetRate'), fxSmoothingEl = $('fxSmoothing'), fxBaseEl = $('fxBase'), fxBeatNudgeEl = $('fxBeatNudge');
+// The Effects menu: which effect a stem plays, and which stem's position knob drives it (its own, or any
+// other stem of the session). There is no second set of motion controls: what turns that knob turns the effect.
+// Kept in this browser. The rig page has the same menu, run by the bridge and Pd (bridge/public/index.html).
+const fxPanel = $('fxPanel'), fxTypeRow = $('fxTypeRow'), fxStemRow = $('fxStemRow'), fxKnobSel = $('fxKnobSel'), fxMixEl = $('fxMix');
 for (const e of SSEffects.LIST) {
   const b = document.createElement('button');
   b.className = 'seg-btn'; b.dataset.value = e.id; b.textContent = e.name;
   fxTypeRow.appendChild(b);
 }
-ALL_STEMS.forEach((s, i) => {
-  const b = document.createElement('button');
-  b.className = 'seg-btn'; b.dataset.value = i; b.textContent = s.charAt(0).toUpperCase() + s.slice(1);
-  fxFftSrcRow.appendChild(b);
-});
-const fxMixBtn = document.createElement('button');
-fxMixBtn.className = 'seg-btn'; fxMixBtn.dataset.value = ALL_STEMS.length; fxMixBtn.textContent = 'Whole mix'; fxMixBtn.hidden = true;
-fxFftSrcRow.appendChild(fxMixBtn);
-
-const fxUses = (stem, via) => fxSt[stem].fx > 0 && fxSt[stem].ctl === via;
 let fxSaveTimer = null;
 function saveFx() { clearTimeout(fxSaveTimer); fxSaveTimer = setTimeout(() => setPref('effects', motion.fxSnapshot()), 300); }
 function sendFx(stem, param, value) {
   motion.setFxParam(stem, param, value);
   if (param === 'fx' || param === 'fxMix') engine.setEffect(stem, fxSt[stem].fx, fxSt[stem].fxMix);
-  if (param === 'ctl') motion.setFxPhone(stem, 0);   // a new source starts from the knob's rest
   if (param.startsWith('band')) engine.setBand(stem, fxSt[stem].bandOn, fxSt[stem].bandLo, fxSt[stem].bandHi, fxSt[stem].bandListen);
   saveFx();
 }
@@ -957,16 +1009,6 @@ function sendFx(stem, param, value) {
   });
 })();
 
-// Phone and camera turns (rotateArmedBy with a `via`) also turn the knob of every stem whose
-// effect is set to that source. `only` = the stems a paired phone was given.
-function rotateFxBy(d, via, only) {
-  for (const s of ALL_STEMS) {
-    if (!fxUses(s, via) || (only && !only.includes(s))) continue;
-    const m = motion.fx[s];
-    motion.setFxPhone(s, wrap180(m.phone + d));
-  }
-}
-
 function openFxPanel(stem) {
   activeFxStem = activeFxStem === stem ? null : stem;
   fxPanel.hidden = activeFxStem === null;
@@ -979,15 +1021,15 @@ $('fxCloseBtn').addEventListener('click', () => { if (activeFxStem) openFxPanel(
 let fxStemSig = '';
 function renderFxStemRow() {
   const shown = ALL_STEMS.filter(stemShown);
-  const sig = shown.join(',') + '|' + shown.map((s) => fxSt[s].fx + ':' + fxSt[s].bandOn).join(',');
+  const sig = shown.join(',') + '|' + shown.map((s) => fxSt[s].fx).join(',');
   if (sig !== fxStemSig) {
     fxStemSig = sig;
     fxStemRow.textContent = '';
     for (const s of shown) {
       const b = document.createElement('button');
       b.className = 'seg-btn'; b.dataset.value = s;
-      b.textContent = stemTitle(s) + (fxSt[s].fx || fxSt[s].bandOn ? ' ·' : '');
-      b.title = (fxSt[s].fx ? SSEffects.LIST[fxSt[s].fx].name : 'no effect') + (fxSt[s].bandOn ? ', band ' + fxSt[s].bandLo + '-' + fxSt[s].bandHi + ' Hz moves' : '');
+      b.textContent = stemTitle(s) + (fxSt[s].fx ? ' ·' : '');
+      b.title = fxSt[s].fx ? SSEffects.LIST[fxSt[s].fx].name : 'no effect';
       b.addEventListener('click', () => { activeFxStem = s; refreshFxPanel(); refreshCards(); });
       fxStemRow.appendChild(b);
     }
@@ -995,127 +1037,21 @@ function renderFxStemRow() {
   setSegActive(fxStemRow, activeFxStem);
 }
 
-bindSegRow(fxTypeRow, (v) => {
-  const stem = activeFxStem;
-  if (!stem) return;
-  sendFx(stem, 'fx', v);
-  if (v > 0 && !fxSt[stem].ctl) sendFx(stem, 'ctl', 'spatial');   // picking an effect is asking to hear the knob move
-  refreshFxPanel(); refreshCards(); syncSources();
-});
-// Band that moves (js/effects.js BAND_*): Off or a preset; From / To set any band, 20 Hz - 20 kHz on a
-// log scale. Only that band of the stem follows its motion; the rest stays at front centre.
-const fxBandListenRow = $('fxBandListenRow');
-const fxBandRow = $('fxBandRow'), fxBandLoEl = $('fxBandLo'), fxBandHiEl = $('fxBandHi');
-const bandPos = (hz) => Math.round(1000 * Math.log(hz / 20) / Math.log(1000));
-const bandHz = (v) => Math.round(20 * Math.pow(1000, v / 1000));
-const fmtHz = (hz) => hz >= 1000 ? (hz / 1000).toFixed(hz >= 10000 ? 0 : 1) + ' kHz' : hz + ' Hz';
-[{ name: 'Off' }, ...SSEffects.BAND_PRESETS].forEach((b, k) => {
-  const el = document.createElement('button');
-  el.className = 'seg-btn'; el.dataset.value = k - 1; el.textContent = b.name;
-  el.title = b.lo ? fmtHz(b.lo) + ' to ' + fmtHz(b.hi) + ' moves' : 'the whole stem moves';
-  fxBandRow.appendChild(el);
-});
-bindSegRow(fxBandRow, (v) => {
-  const stem = activeFxStem;
-  if (!stem) return;
-  if (v < 0) { sendFx(stem, 'bandOn', 0); sendFx(stem, 'bandListen', 0); }
-  else { const b = SSEffects.BAND_PRESETS[v]; sendFx(stem, 'bandLo', b.lo); sendFx(stem, 'bandHi', b.hi); sendFx(stem, 'bandOn', 1); }
-  refreshFxPanel();
-});
-for (const [el, param] of [[fxBandLoEl, 'bandLo'], [fxBandHiEl, 'bandHi']]) {
-  el.addEventListener('input', () => {
-    const stem = activeFxStem;
-    if (!stem) return;
-    const st = fxSt[stem];
-    let hz = bandHz(Number(el.value));
-    // From stays at least a third of an octave below To.
-    hz = param === 'bandLo' ? Math.min(hz, Math.round(st.bandHi / 1.26)) : Math.max(hz, Math.round(st.bandLo * 1.26));
-    sendFx(stem, param, hz);
-    if (!st.bandOn) sendFx(stem, 'bandOn', 1);
-    refreshFxPanel();
-  });
-}
-bindSegRow(fxBandListenRow, (v) => { if (activeFxStem) { sendFx(activeFxStem, 'bandListen', v); refreshFxPanel(); } });
-// What the band holds, in words, and a warning when it is too low or too narrow to carry much.
-function bandHint(st) {
-  const lo = Math.min(st.bandLo, st.bandHi), hi = Math.max(st.bandLo, st.bandHi);
-  let t = fmtHz(lo) + ' to ' + fmtHz(hi) + ' follows the motion; the rest stays in front, centred. You hear the split only while the stem is moving (Motion control: Spatial, Phone or Camera). Moving only / Still only play one part alone.';
-  if (hi <= 60) t = 'Almost nothing in most stems lives below 60 Hz: with this band nearly all of the stem stays still. ' + t;
-  else if (hi / lo < 2) t = 'This band is under an octave wide, so very little of the stem moves. ' + t;
-  return t;
-}
-function refreshFxBand(st) {
-  setSegActive(fxBandListenRow, st.bandListen);
-  $('fxBandHint').textContent = bandHint(st);
-  const k = SSEffects.BAND_PRESETS.findIndex((b) => b.lo === st.bandLo && b.hi === st.bandHi);
-  fxBandRow.querySelectorAll('.seg-btn').forEach((b) => b.classList.toggle('active', Number(b.dataset.value) === (!st.bandOn ? -1 : k >= 0 ? k : -2)));   // -2: a custom band, no button lit
-  $('fxBandBlock').hidden = !st.bandOn;
-  if (!beingTouched(fxBandLoEl)) fxBandLoEl.value = bandPos(st.bandLo);
-  if (!beingTouched(fxBandHiEl)) fxBandHiEl.value = bandPos(st.bandHi);
-  $('fxBandLoOut').textContent = fmtHz(st.bandLo);
-  $('fxBandHiOut').textContent = fmtHz(st.bandHi);
-}
-bindSegRow(fxCtlRow, (v) => {
-  const stem = activeFxStem;
-  if (!stem) return;
-  sendFx(stem, 'ctl', v === 'none' ? null : v);
-  const st = fxSt[stem];
-  if (v === 'spatial' && fftWeight(st) <= W_ON && presetWeight(st) <= W_ON) { sendFx(stem, 'blendMode', 0); sendFx(stem, 'blendWeights2', [0, 1]); }
-  refreshFxPanel(); syncSources();
-});
-fxMixEl.addEventListener('input', () => { if (activeFxStem) { sendFx(activeFxStem, 'fxMix', Number(fxMixEl.value)); $('fxMixOut').textContent = Math.round(fxMixEl.value * 100) + '%'; } });
-fxBaseEl.addEventListener('input', () => { if (activeFxStem) { sendFx(activeFxStem, 'base', Number(fxBaseEl.value)); $('fxBaseOut').textContent = Math.round(fxBaseEl.value) + '°'; } });
-// Motion from / algorithm / source / beats / presets / smoothing: Motion control's rules.
-bindSegRow(fxSourceRow, (v) => {
-  if (!activeFxStem) return;
-  sendFx(activeFxStem, 'blendMode', 0);
-  sendFx(activeFxStem, 'blendWeights2', v === 0 ? [1, 0] : v === 1 ? [0, 1] : [1, 0.5]);
-  refreshFxPanel();
-});
-bindSegRow(fxFftModeRow, (v) => {
-  const stem = activeFxStem;
-  if (!stem) return;
-  const st = fxSt[stem];
-  sendFx(stem, 'fftMode', v);
-  if (fftWeight(st) <= W_ON) sendFx(stem, 'blendWeights2', presetWeight(st) > W_ON ? [1, 0.5] : [1, 0]);
-  if (v === 6) {
-    sendFx(stem, 'blendMode', 0);
-    sendFx(stem, 'blendWeights2', [1, 0]);
-    if (!IS_INPUT.has(ALL_STEMS[st.fftSrc])) sendFx(stem, 'beatSrc', st.fftSrc);
-    engine.beatsOf();
+// Whose knob: none, the stem's own, then the others the song has (and the chosen one, should it be gone from it).
+let fxKnobSig = '';
+function renderFxKnobSel(stem, st) {
+  const own = ALL_STEMS.indexOf(stem), at = ALL_STEMS.filter(stemShown).map((s) => ALL_STEMS.indexOf(s));
+  const list = [own, ...ALL_STEMS.map((s, i) => i).filter((i) => i !== own && (at.includes(i) || i === st.knobSrc))], sig = list.join();
+  if (sig !== fxKnobSig) {
+    fxKnobSig = sig;
+    fxKnobSel.replaceChildren(new Option('None (stands still)', '-1'), ...list.map((i) => new Option(stemTitle(ALL_STEMS[i]) + (i === own ? ' (its own knob)' : ''), String(i))));
   }
-  refreshFxPanel();
-});
-bindSegRow(fxFftSrcRow, (v) => {
-  const stem = activeFxStem;
-  if (!stem) return;
-  if (v < ALL_STEMS.length) sendFx(stem, 'fftSrc', v);
-  if (v >= ALL_STEMS.length || !IS_INPUT.has(ALL_STEMS[v])) sendFx(stem, 'beatSrc', v);
-  refreshFxPanel();
-});
-for (const param in fxBeatRows) bindSegRow(fxBeatRows[param], (v) => { if (activeFxStem) { sendFx(activeFxStem, param, v); refreshFxPanel(); } });
-fxBeatNudgeEl.addEventListener('input', () => { if (activeFxStem) { sendFx(activeFxStem, 'beatNudge', Number(fxBeatNudgeEl.value)); $('fxBeatNudgeOut').textContent = fxBeatNudgeEl.value + ' ms'; } });
-bindSegRow(fxPresetModeRow, (v) => { if (activeFxStem) { sendFx(activeFxStem, 'presetMode', v); refreshFxPanel(); } });
-bindSegRow(fxSmoothingModeRow, (v) => { if (activeFxStem) { sendFx(activeFxStem, 'smoothingMode', v); refreshFxPanel(); } });
-for (const [el, out, apply] of [
-  [fxTs2El, 'fxTs2Out', (s, v) => { sendFx(s, 'blendMode', 0); sendFx(s, 'blendWeights2', [1, v]); }],
-  [fxPresetRateEl, 'fxPresetRateOut', (s, v) => sendFx(s, 'presetRate', v)],
-  [fxSmoothingEl, 'fxSmoothingOut', (s, v) => sendFx(s, 'smoothing', v)],
-]) {
-  el.addEventListener('input', () => {
-    if (!activeFxStem) return;
-    apply(activeFxStem, Number(el.value));
-    $(out).textContent = Number(el.value).toFixed(2);
-    refreshFxPanel();
-  });
+  if (fxKnobSel.value !== String(st.knobSrc)) fxKnobSel.value = String(st.knobSrc);
 }
+fxKnobSel.addEventListener('change', () => { if (activeFxStem) { sendFx(activeFxStem, 'knobSrc', Number(fxKnobSel.value)); refreshFxPanel(); } });
+bindSegRow(fxTypeRow, (v) => { if (activeFxStem) { sendFx(activeFxStem, 'fx', v); refreshFxPanel(); refreshCards(); } });
+fxMixEl.addEventListener('input', () => { if (activeFxStem) { sendFx(activeFxStem, 'fxMix', Number(fxMixEl.value)); $('fxMixOut').textContent = Math.round(fxMixEl.value * 100) + '%'; } });
 
-const FX_CTL_HINT = {
-  spatial: 'The FFT / preset motion below turns the knob, the way it would move a stem.',
-  phone: 'Turning the phone turns the knob: where it pointed when this was picked = Rest, half a turn round = the other end. Sensor, direction and which phone: Motion control (PHONE on a stem card).',
-  cam: 'A pinch in empty space (or "Open hand steers") turns the knob as it would turn the stems. The camera view and gesture: Motion control (CAM on a stem card).',
-  none: 'No motion: the knob stays where Rest puts it.',
-};
 function refreshFxPanel() {
   const stem = activeFxStem;
   if (!stem) return;
@@ -1124,57 +1060,19 @@ function refreshFxPanel() {
   $('fxStemName').style.color = STEM_COLOR[stem];
   renderFxStemRow();
   setSegActive(fxTypeRow, st.fx);
-  refreshFxBand(st);
-  setSegActive(fxCtlRow, st.ctl || 'none');
-  $('fxCtlHint').textContent = FX_CTL_HINT[st.ctl || 'none'];
+  renderFxKnobSel(stem, st);
   if (!beingTouched(fxMixEl)) fxMixEl.value = st.fxMix;
   $('fxMixOut').textContent = Math.round(st.fxMix * 100) + '%';
-  if (!beingTouched(fxBaseEl)) fxBaseEl.value = Math.round(st.base);
-  $('fxBaseOut').textContent = Math.round(st.base) + '°';
-  $('fxSecSpatial').hidden = st.ctl !== 'spatial';
-  const fftOn = fftWeight(st) > W_ON, presetOn = presetWeight(st) > W_ON;
-  setSegActive(fxSourceRow, fftOn && presetOn ? 2 : presetOn ? 1 : fftOn ? 0 : -1);
-  $('fxMixRow').hidden = !(fftOn && presetOn);
-  $('fxFftSection').hidden = presetOn && !fftOn;
-  $('fxPresetSection').hidden = fftOn && !presetOn;
-  $('fxPresetRateBlock').hidden = !presetOn;
-  setSegActive(fxFftModeRow, fftOn ? st.fftMode : -1);
-  setSegActive(fxFftSrcRow, fftOn && st.fftMode === 6 ? st.beatSrc : st.fftSrc);
-  hideUnusedInputs(fxFftSrcRow);
-  fxMixBtn.hidden = !(fftOn && st.fftMode === 6);
-  setSegActive(fxPresetModeRow, st.presetMode);
-  const fw = fftWeight(st), pw = presetWeight(st), share = fw + pw > 0 ? pw / (fw + pw) : 0.5;
-  if (!beingTouched(fxTs2El)) fxTs2El.value = share;
-  $('fxTs2Out').textContent = share.toFixed(2);
-  if (!beingTouched(fxPresetRateEl)) fxPresetRateEl.value = st.presetRate;
-  $('fxPresetRateOut').textContent = st.presetRate.toFixed(2);
-  const levelMode = st.smoothingMode === 1 || st.smoothingMode === 2;
-  setSegActive(fxSmoothingModeRow, st.smoothingMode);
-  $('fxSmoothingLabel').textContent = levelMode ? 'Max' : 'Amount';
-  if (!beingTouched(fxSmoothingEl)) fxSmoothingEl.value = st.smoothing;
-  $('fxSmoothingOut').textContent = st.smoothing.toFixed(2);
-  $('fxSmoothingHint').hidden = !levelMode;
-  if (levelMode) $('fxSmoothingHint').textContent = (st.smoothingMode === 1 ? 'Quiet = smooth glide, loud = up to Max.' : 'Loud = smooth glide, quiet = up to Max.') + ' Now ' + motion.fx[stem].smoothingNow.toFixed(2) + '.';
-  const beatsOn = fftOn && st.fftMode === 6;
-  $('fxBeatBlock').hidden = !beatsOn;
-  if (beatsOn) {
-    for (const param in fxBeatRows) setSegActive(fxBeatRows[param], st[param]);
-    $('fxBeatSenseBlock').hidden = st.beatFollow !== 1;
-    if (!beingTouched(fxBeatNudgeEl)) fxBeatNudgeEl.value = st.beatNudge;
-    $('fxBeatNudgeOut').textContent = st.beatNudge + ' ms';
-  }
   refreshFxNow();
 }
-// The dial: where the knob is right now (or where it rests while nothing turns it).
+// The dial only shows: where the effect is now (with no effect: where that knob would put it).
 function refreshFxNow() {
   const stem = activeFxStem;
   if (!stem) return;
-  const st = fxSt[stem], m = motion.fx[stem];
-  const k = st.fx ? Math.max(0, m.knob) : SSEffects.knobOf(st.base);
+  const st = fxSt[stem], def = SSEffects.LIST[st.fx], k = st.fx ? Math.max(0, motion.fx[stem].knob) : SSEffects.knobOf(SSEffects.angleFor(st, (i) => motion.stems[ALL_STEMS[i]].effective));
   drawFxDial($('fxArc'), $('fxPtr'), k);
   $('fxVal').textContent = Math.round(k * 100) + '%';
-  $('fxWhat').textContent = st.fx ? SSEffects.LIST[st.fx].name + ': the knob sets ' + SSEffects.LIST[st.fx].knob + '. Mix = how much of the effect at most.'
-                                  : 'Pick an effect above. Its knob turns with the motion below: straight ahead = minimum, turned round = maximum.';
+  $('fxWhat').textContent = !st.fx ? 'Pick an effect above.' : st.knobSrc < 0 ? 'No knob drives it: ' + def.name + ' stands still, halfway. Mix = how much of it you hear.' : 'Turning ' + stemTitle(ALL_STEMS[st.knobSrc]) + ' sets ' + def.knob + '. Mix = how much of the effect at most.';
 }
 // A 270-degree knob, as on a mixing desk: 7 o'clock = 0, 5 o'clock = 1.
 function drawFxDial(arc, ptr, k) {
@@ -1515,7 +1413,6 @@ motion.onTick = () => {
     const st = spatial[activeSpatialStem];
     if (st.smoothingMode) refreshSpatialRows();
   }
-  if (tickN % 20 === 0 && activeFxStem && fxSt[activeFxStem].smoothingMode) refreshFxPanel();
   if ((tickN & 1) === 0 && synthOpen()) synthUi.refresh();
 };
 
@@ -2838,12 +2735,9 @@ $('sideCol').appendChild(synthUi.el);
 function synthOpen() { return !!synthUi && synthUi.stem !== null; }
 let synthDue = false;
 function synthSoon() { if (!synthDue) { synthDue = true; requestAnimationFrame(() => { synthDue = false; synthUi.refresh(); }); } }
-// Every press on the same stem's button opens or closes it, like the other panels; the External input and LED
-// panels make room for it, Motion control and Effects stay beside it.
+// Every press on the same stem's button opens or closes it, like the other panels.
 function openSynthPanel(stem) {
   if (synthOpen() && (!stem || synthUi.stem === stem)) { synthUi.close(); return; }
-  if (activeExtStem) openExtPanel(activeExtStem);
-  if (activeLedStem) openLedPanel(activeLedStem);
   synthUi.open(stem);
 }
 // A phone's tilt and roll, for the stems it moves: set to Phone, armed, and (a paired phone) among its own.
@@ -3028,13 +2922,6 @@ $('sepHelperBtn').addEventListener('click', async () => {
 });
 
 function toggleSepPanel() {
-  if (!sepOpen) {
-    if (activeSpatialStem) openSpatialPanel(activeSpatialStem);
-    if (activeLedStem) openLedPanel(activeLedStem);
-    if (activeExtStem) openExtPanel(activeExtStem);
-    if (activeFxStem) openFxPanel(activeFxStem);
-    if (synthOpen()) synthUi.close();
-  }
   sepOpen = !sepOpen;
   $('sepPanel').hidden = !sepOpen;
   if (sepOpen) {
@@ -3608,8 +3495,8 @@ async function startHands() {
 // Keep the sensors matched to what the stems are set to. Blocked sources
 // (no permission, no https) retry on the next tap, which iOS needs anyway.
 function syncSources() {
-  const anyPhone = ALL_STEMS.some((s) => ctl[s] === 'phone' || fxUses(s, 'phone'));
-  const anyCam = ALL_STEMS.some((s) => ctl[s] === 'cam' || fxUses(s, 'cam'));
+  const anyPhone = ALL_STEMS.some((s) => ctl[s] === 'phone');
+  const anyCam = ALL_STEMS.some((s) => ctl[s] === 'cam');
   if (anyPhone && !phoneTurn.bound && !motionBlocked && !noSensor && !pairLive) startMotion();
   else if (!anyPhone && phoneTurn.bound) { const was = phoneTurn.seen; unbindOrientation(); if (was) toast('Motion off - the stems stay where they are'); }
   if (anyCam && !hand.running && !handStarting && !handBlocked) startHands();
@@ -4012,7 +3899,7 @@ document.addEventListener('keydown', (e) => {
 
 /* ---------------- lists instead of long rows of buttons (stageui.js) ---------------- */
 
-for (const [id, label] of [['fftSrcRow', 'Listens to'], ['fftModeRow', 'Follows'], ['beatPatternRow', 'Steps'], ['evAimRow', 'Where to'], ['fxStemRow', 'Stem'], ['fxTypeRow', 'Effect'], ['fxBandRow', 'Band'], ['fxFftSrcRow', 'Listens to'], ['fxFftModeRow', 'Follows'], ['modelRow', 'Model']]) SSStage.asList(document.getElementById(id), label);
+for (const [id, label] of [['fftSrcRow', 'Listens to'], ['fftModeRow', 'Follows'], ['beatPatternRow', 'Steps'], ['evAimRow', 'Where to'], ['fxStemRow', 'On stem'], ['fxTypeRow', 'Effect'], ['mvBandRow', 'Band that moves'], ['modelRow', 'Model']]) SSStage.asList(document.getElementById(id), label);
 SSStage.tidy(document);
 
 /* ---------------- init ---------------- */
@@ -4060,7 +3947,7 @@ if (SSHelper.seen && !isPhone) checkHelper().then(() => { scheduleHelperPoll(); 
     const b = document.createElement('button');
     b.className = 'rail-btn'; b.type = 'button';
     if (id === 'live') b.id = 'sepBtn'; else if (id === 'perform') b.id = 'performBtn'; else if (id === 'decks') b.id = 'decksBtn'; else if (id === 'dj') b.id = 'djBtn';
-    b.title = id === 'decks' ? 'Decks: stems of other songs mixed into the song that plays, with waveforms, playlist and saved remixes' : id === 'dj' ? 'DJ: ask in your own words, and it plays a set from your songs' : id === 'perform' ? 'Perform: the whole stage on one screen - scenes and effect pads in time with the beat' : id === 'live' ? 'Live separate: split a browser tab, a sound input or a link into Vocals, Drums, Bass and Other while it plays' : id === 'spatial' ? 'Motion control / LED settings for a stem' : id === 'effects' ? 'Effects: a reverb, echo, filter... per stem, its knob turned by motion' : id === 'instruments' ? 'Instruments: play a synthesiser along with the song, its sound turned by the motion of its stem' : 'Show or hide the ' + LABEL[id] + ' window';
+    b.title = id === 'decks' ? 'Decks: stems of other songs mixed into the song that plays, with waveforms, playlist and saved remixes' : id === 'dj' ? 'DJ: ask in your own words, and it plays a set from your songs' : id === 'perform' ? 'Perform: the whole stage on one screen - scenes and effect pads in time with the beat' : id === 'live' ? 'Live separate: split a browser tab, a sound input or a link into Vocals, Drums, Bass and Other while it plays' : id === 'spatial' ? 'Motion control: what moves a stem' : id === 'effects' ? 'Effects: a reverb, echo, filter... per stem, driven by the knob of a stem' : id === 'instruments' ? 'Instruments: play a synthesiser along with the song, its sound turned by the motion of its stem' : 'Show or hide the ' + LABEL[id] + ' window';
     b.innerHTML = '<svg viewBox="0 0 24 24">' + ICON[id] + '</svg><span>' + LABEL[id] + '</span>';
     b.addEventListener('click', () => id === 'dj' ? djWin.toggle() : id === 'perform' || id === 'decks' ? toggleFull(id) : id === 'live' ? toggleSepPanel() : id === 'spatial' ? toggleSide() : id === 'effects' ? toggleFx() : id === 'instruments' ? openSynthPanel() : toggle(id));
     rail.appendChild(b); btns[id] = b;
@@ -4089,9 +3976,9 @@ if (SSHelper.seen && !isPhone) checkHelper().then(() => { scheduleHelperPoll(); 
     try { localStorage.setItem(KEY, JSON.stringify([...shown])); } catch (e) {}
     apply();
   }
-  function sideOpen() { return activeSpatialStem !== null || activeLedStem !== null || activeExtStem !== null; }
+  function sideOpen() { return activeSpatialStem !== null; }
   function toggleSide() {
-    if (sideOpen()) { if (activeSpatialStem) openSpatialPanel(activeSpatialStem); if (activeLedStem) openLedPanel(activeLedStem); if (activeExtStem) openExtPanel(activeExtStem); }
+    if (sideOpen()) openSpatialPanel(activeSpatialStem);
     else openSpatialPanel(lastStem || ALL_STEMS[0]);
   }
   window.railShow = (id) => { if (full || !visible(id)) toggle(id); };

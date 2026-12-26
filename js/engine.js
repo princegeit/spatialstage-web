@@ -80,7 +80,7 @@
       this.azimuth = {};
       for (const s of stems) this.azimuth[s] = geometry[s].azimuth;
       this.fxWanted = {};                  // stem -> { type, mix } (setEffect before the audio starts)
-      this.fxKnob = {};                    // stem -> 0..1, the knob FxMotion turns
+      this.fxKnob = {};                    // stem -> 0..1, the knob FxKnob turns
       this.band = {};                      // stem -> { on, lo, hi }: the band that moves (setBand)
       this.rest = {};                      // stem -> where the still part of a banded stem sits: front centre
       for (const s of stems) this.rest[s] = 0;
@@ -370,7 +370,7 @@
       this._buildEffect(stem, type, mix);
     }
 
-    // The knob, 0..1 (FxMotion, about 40 times a second).
+    // The knob, 0..1 (FxKnob, about 40 times a second).
     setFxKnob(stem, k) {
       this.fxKnob[stem] = k;
       const n = this.nodes[stem];

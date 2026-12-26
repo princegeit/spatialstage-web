@@ -100,6 +100,7 @@
   .seg-btn.active { background: rgba(0,255,136,0.16); border-color: #0f8; color: #0f8; }
   .field-label { font-size: 0.62rem; color: #8c8c8c; text-transform: uppercase; letter-spacing: 0.05em; margin: 8px 0 4px; }
   .ev-head { display: block; width: 100%; text-align: left; background: none; border: 0; padding: 0; margin: 8px 0 4px; cursor: pointer; font: inherit; font-size: 0.62rem; color: #8c8c8c; text-transform: uppercase; letter-spacing: 0.05em; }
+  .ev-bar { display: flex; align-items: center; gap: 10px; } .ev-bar .ev-head { flex: 1; margin: 0; } .ev-bar .seg-row { flex: 0 0 140px; margin: 0; }
   .ev-head:hover { color: #0f8; }
   .seg-row.pairs .seg-btn { flex: 1 1 40%; }               /* two by two: the names are too long for four in a row */
   .seg-row.nums .seg-btn { flex: 1 1 0; min-width: 0; }    /* short numbers stay on one line */
@@ -422,10 +423,14 @@
   #app > .panel[hidden] { display: none; }
   #app > #stemCol { flex-grow: 1.35; }
   #app > #centerCol { flex-grow: 1.1; }
-  #app > #sideCol { flex: 0 0 340px; background: #181818; }
+  /* The menus (motion, effects, input, LED, instrument, Live separate; one at a time) lie over the right edge of
+     the page and scroll inside: opening or closing one moves nothing. --bar = the height of the bar on top (ui.js). */
+  #app > #sideCol { position: fixed; right: 10px; top: calc(10px + var(--bar, 0px)); max-height: calc(100vh - 20px - var(--bar, 0px)); width: 340px; z-index: 15; background: #181818;
+                    padding: 0 12px 12px; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; box-shadow: 0 8px 40px rgba(0,0,0,0.75); }
+  #sideCol .spatial-title { position: sticky; top: 0; z-index: 3; background: #181818; margin: 0 -12px 10px; padding: 12px 12px 8px;
+                            border-bottom: 1px solid rgba(255,255,255,0.1); }
   #app.stick > .panel { position: sticky; }
-  #app.has-side > .panel:not(#sideCol):not(#performCol):not(#deckCol) { min-width: 220px; }      /* they make room for the settings beside them */
-  @media (max-width: 1250px) { #app > #sideCol { flex-basis: 300px; } }
+  @media (max-width: 1250px) { #app > #sideCol { width: 300px; } }
   #app > .panel > * { flex: none; }
   .panel-title { padding-right: 30px; }
   .pn-hide { position: absolute; top: 8px; right: 8px; z-index: 2; width: 24px; height: 24px; padding: 0; border-radius: 6px; cursor: pointer;
@@ -439,7 +444,6 @@
                width: 30px; height: 28px; font-size: 1.05rem; line-height: 1; cursor: pointer; flex: none; }
   .close-btn:hover { color: #eee; background: rgba(255,255,255,0.12); }
   #sideCol #spatialPanel, #sideCol #ledPanel, #sideCol #extPanel, #sideCol #fxPanel, #sideCol #sepPanel { margin: 0 0 12px; padding: 0; border-top: none; }
-  #sideCol #spatialPanel:not([hidden]) ~ #fxPanel:not([hidden]) { margin-top: 18px; padding-top: 12px; border-top: 1px solid rgba(255,255,255,0.1); }
   /* --- effects (js/effects.js) --- */
   .fx-now { display: flex; align-items: center; gap: 12px; margin: 10px 0 4px; }
   .fx-dial { width: 64px; height: 64px; flex: none; }
@@ -485,17 +489,12 @@
 
   @media (max-width: 899px) {
     /* A phone shows one window at a time; the rail picks which. */
-    #app > .panel, #app.has-side > .panel:not(#sideCol):not(#performCol):not(#deckCol) { min-width: 0; }
+    #app > .panel { min-width: 0; }
     .pn-hide { display: none; }
     /* The Spatial / LED settings take the whole screen beside the rail and
-       scroll inside it, with the title (and its close button) pinned on top;
-       the other windows step aside while it is open. */
-    #app > #sideCol { position: fixed; left: 52px; right: 0; top: 0; bottom: 0; flex: none; z-index: 17; border-radius: 0;
-                      overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch;
+       scroll inside it, with the title (and its close button) pinned on top. */
+    #app > #sideCol { left: 52px; right: 0; top: 0; bottom: 0; max-height: none; width: auto; z-index: 17; border-radius: 0; box-shadow: none;
                       padding: 0 12px calc(28px + env(safe-area-inset-bottom, 0px)); }
-    #app.has-side > .panel:not(#sideCol) { display: none; }
-    #sideCol .spatial-title { position: sticky; top: 0; z-index: 3; background: #181818; margin: 0 -12px 10px; padding: 12px 12px 8px;
-                              border-bottom: 1px solid rgba(255,255,255,0.1); }
     #sideCol .seg-row { flex-wrap: wrap; }
     #sideCol input[type="range"] { min-width: 0; }
   }
@@ -618,6 +617,87 @@
 
     <div id="spatialPanel" hidden>
       <div class="spatial-title"><span>MOTION CONTROL &mdash; <span id="spatialStemName"></span></span><button id="spatialCloseBtn" class="close-btn" title="Close" aria-label="Close motion control panel">&times;</button></div>
+
+      <div class="field-label">Band that moves &mdash; only these frequencies follow the motion, whatever moves the stem (Spatial, Phone or Camera); the rest stays in front, centred</div>
+      <div class="seg-row" id="mvBandRow"></div>
+      <div id="mvBandBlock" hidden>
+        <div class="weight-row"><label>From</label><input type="range" id="mvBandLo" min="0" max="1000" step="1"><output id="mvBandLoOut"></output></div>
+        <div class="weight-row"><label>To</label><input type="range" id="mvBandHi" min="0" max="1000" step="1"><output id="mvBandHiOut"></output></div>
+        <div class="field-label">Hear</div>
+        <div class="seg-row" id="mvBandListenRow">
+          <button class="seg-btn" data-value="0">Both</button>
+          <button class="seg-btn" data-value="1">Moving only</button>
+          <button class="seg-btn" data-value="2">Still only</button>
+        </div>
+        <div class="hint left" id="mvBandHint"></div>
+      </div>
+      <!-- Sound events (js/events.js, the same file on both rigs): this stem's own audio is
+           listened to live, and a whoosh, riser, impact or pad sets off a matching movement. -->
+      <div class="ev-section">
+        <div class="ev-bar">
+          <button type="button" class="ev-head" id="evToggle" aria-expanded="false" title="Show or hide the settings">&#9656; Sound events</button>
+          <div class="seg-row" id="evOnRow">
+            <button class="seg-btn off" data-value="0">Off</button>
+            <button class="seg-btn" data-value="1">Listen</button>
+          </div>
+        </div>
+        <div id="evBody" hidden>
+        <div class="hint left">Moves this stem when it hears a whoosh, riser, impact or pad.</div>
+        <div class="ev-now" id="evNow">
+          <div class="ev-meter"><span>Level</span><i><b id="evLevelBar"></b></i></div>
+          <div class="ev-meter"><span>Air</span><i><b id="evAirBar"></b></i></div>
+          <div class="ev-tag" id="evTag">&ndash;</div>
+        </div>
+        <div class="field-label">Try one now (no sound needed)</div>
+        <div class="seg-row" id="evTestRow">
+          <button class="seg-btn" data-value="whoosh">Whoosh</button>
+          <button class="seg-btn" data-value="riser">Riser</button>
+          <button class="seg-btn" data-value="impact">Impact</button>
+          <button class="seg-btn" data-value="pad">Pad</button>
+        </div>
+        <div id="evBlock">
+          <div class="field-label">React to (any of them)</div>
+          <div class="seg-row" id="evTypesRow">
+            <button class="seg-btn" data-value="1">Whoosh</button>
+            <button class="seg-btn" data-value="2">Riser</button>
+            <button class="seg-btn" data-value="4">Impact</button>
+            <button class="seg-btn" data-value="8">Pad</button>
+          </div>
+          <div class="weight-row"><label>Sense</label><input type="range" id="evSense" min="0" max="1" step="0.05"><output id="evSenseOut"></output></div>
+          <div class="field-label">Combine with the stem's own motion</div>
+          <div class="seg-row" id="evModeRow">
+            <button class="seg-btn" data-value="0">Override</button>
+            <button class="seg-btn" data-value="1">Offset</button>
+            <button class="seg-btn" data-value="2">Modulate</button>
+          </div>
+          <div class="hint left" id="evModeHint"></div>
+          <div class="field-label">Path</div>
+          <div class="seg-row" id="evAimRow">
+            <button class="seg-btn" data-value="0">Front &rarr; back</button>
+            <button class="seg-btn" data-value="1">Back &rarr; front</button>
+            <button class="seg-btn" data-value="2">Left &rarr; right</button>
+            <button class="seg-btn" data-value="3">Right &rarr; left</button>
+            <button class="seg-btn" data-value="4">From the stem</button>
+            <button class="seg-btn" data-value="5">Phone aim</button>
+          </div>
+          <div class="field-label">Speed</div>
+          <div class="seg-row" id="evCurveRow">
+            <button class="seg-btn" data-value="0">Steady</button>
+            <button class="seg-btn" data-value="1">Accelerate</button>
+            <button class="seg-btn" data-value="2">Brake</button>
+          </div>
+          <div class="weight-row"><label>Speed</label><input type="range" id="evSpeed" min="0.25" max="3" step="0.05"><output id="evSpeedOut"></output></div>
+          <div class="field-label">Distance cues &mdash; closer = louder, further = duller, Doppler bends the pitch</div>
+          <div class="seg-row" id="evCuesRow">
+            <button class="seg-btn" data-value="1">Gain</button>
+            <button class="seg-btn" data-value="2">Filter</button>
+            <button class="seg-btn" data-value="4">Doppler</button>
+          </div>
+          <div class="weight-row" id="evRoomRow"><label>Room</label><input type="range" id="evRoom" min="2" max="40" step="1"><output id="evRoomOut"></output></div>
+          <div class="hint left" id="evCuesHint"></div>
+        </div>
+              </div>
+      </div>
 
       <div class="field-label" hidden>Controlled by &mdash; one at a time</div>
       <div class="seg-row" id="ctlRow" hidden>
@@ -769,97 +849,20 @@
 
       </div>
 
-      <!-- Sound events (js/events.js, the same file on both rigs): this stem's own audio is
-           listened to live, and a whoosh, riser, impact or pad sets off a matching movement. -->
-      <div class="ev-section">
-        <button type="button" class="ev-head" id="evToggle" aria-expanded="false">&#9656; Sound events &mdash; moves this stem when it hears a whoosh, riser, impact or pad</button>
-        <div id="evBody" hidden>
-        <div class="seg-row" id="evOnRow">
-          <button class="seg-btn off" data-value="0">Off</button>
-          <button class="seg-btn" data-value="1">Listen</button>
-        </div>
-        <div class="ev-now" id="evNow">
-          <div class="ev-meter"><span>Level</span><i><b id="evLevelBar"></b></i></div>
-          <div class="ev-meter"><span>Air</span><i><b id="evAirBar"></b></i></div>
-          <div class="ev-tag" id="evTag">&ndash;</div>
-        </div>
-        <div class="field-label">Try one now (no sound needed)</div>
-        <div class="seg-row" id="evTestRow">
-          <button class="seg-btn" data-value="whoosh">Whoosh</button>
-          <button class="seg-btn" data-value="riser">Riser</button>
-          <button class="seg-btn" data-value="impact">Impact</button>
-          <button class="seg-btn" data-value="pad">Pad</button>
-        </div>
-        <div id="evBlock">
-          <div class="field-label">React to (any of them)</div>
-          <div class="seg-row" id="evTypesRow">
-            <button class="seg-btn" data-value="1">Whoosh</button>
-            <button class="seg-btn" data-value="2">Riser</button>
-            <button class="seg-btn" data-value="4">Impact</button>
-            <button class="seg-btn" data-value="8">Pad</button>
-          </div>
-          <div class="weight-row"><label>Sense</label><input type="range" id="evSense" min="0" max="1" step="0.05"><output id="evSenseOut"></output></div>
-          <div class="field-label">Combine with the stem's own motion</div>
-          <div class="seg-row" id="evModeRow">
-            <button class="seg-btn" data-value="0">Override</button>
-            <button class="seg-btn" data-value="1">Offset</button>
-            <button class="seg-btn" data-value="2">Modulate</button>
-          </div>
-          <div class="hint left" id="evModeHint"></div>
-          <div class="field-label">Path</div>
-          <div class="seg-row" id="evAimRow">
-            <button class="seg-btn" data-value="0">Front &rarr; back</button>
-            <button class="seg-btn" data-value="1">Back &rarr; front</button>
-            <button class="seg-btn" data-value="2">Left &rarr; right</button>
-            <button class="seg-btn" data-value="3">Right &rarr; left</button>
-            <button class="seg-btn" data-value="4">From the stem</button>
-            <button class="seg-btn" data-value="5">Phone aim</button>
-          </div>
-          <div class="field-label">Speed</div>
-          <div class="seg-row" id="evCurveRow">
-            <button class="seg-btn" data-value="0">Steady</button>
-            <button class="seg-btn" data-value="1">Accelerate</button>
-            <button class="seg-btn" data-value="2">Brake</button>
-          </div>
-          <div class="weight-row"><label>Speed</label><input type="range" id="evSpeed" min="0.25" max="3" step="0.05"><output id="evSpeedOut"></output></div>
-          <div class="field-label">Distance cues &mdash; closer = louder, further = duller, Doppler bends the pitch</div>
-          <div class="seg-row" id="evCuesRow">
-            <button class="seg-btn" data-value="1">Gain</button>
-            <button class="seg-btn" data-value="2">Filter</button>
-            <button class="seg-btn" data-value="4">Doppler</button>
-          </div>
-          <div class="weight-row" id="evRoomRow"><label>Room</label><input type="range" id="evRoom" min="2" max="40" step="1"><output id="evRoomOut"></output></div>
-          <div class="hint left" id="evCuesHint"></div>
-        </div>
-              </div>
-      </div>
-
       <div class="field-label">Position (reference point &mdash; also set by dragging the dial)</div>
       <div class="weight-row"><label>Deg</label><input type="range" id="spatialBase" min="-180" max="180" step="1"><output id="spatialBaseOut"></output></div>
       </div>
     </div>
 
-    <!-- Effects (js/effects.js): the same motion as Motion control, but it turns the knob of an
-         effect on the stem instead of moving the stem. Front = knob at minimum, behind = maximum. -->
+    <!-- Effects (js/effects.js): an effect on a stem, and which stem's position knob drives it. -->
     <div id="fxPanel" hidden>
       <div class="spatial-title"><span>EFFECTS &mdash; <span id="fxStemName"></span></span><button id="fxCloseBtn" class="close-btn" title="Close" aria-label="Close effects panel">&times;</button></div>
-      <div class="field-label">Stem</div>
+      <div class="field-label">On stem</div>
       <div class="seg-row" id="fxStemRow"></div>
-      <div class="field-label">Band that moves &mdash; only these frequencies follow the stem's motion; the rest stays in front, centred</div>
-      <div class="seg-row" id="fxBandRow"></div>
-      <div id="fxBandBlock" hidden>
-        <div class="weight-row"><label>From</label><input type="range" id="fxBandLo" min="0" max="1000" step="1"><output id="fxBandLoOut"></output></div>
-        <div class="weight-row"><label>To</label><input type="range" id="fxBandHi" min="0" max="1000" step="1"><output id="fxBandHiOut"></output></div>
-        <div class="field-label">Hear</div>
-        <div class="seg-row" id="fxBandListenRow">
-          <button class="seg-btn" data-value="0">Both</button>
-          <button class="seg-btn" data-value="1">Moving only</button>
-          <button class="seg-btn" data-value="2">Still only</button>
-        </div>
-        <div class="hint left" id="fxBandHint"></div>
-      </div>
-      <div class="field-label">Effect the knob drives</div>
+      <div class="field-label">Effect</div>
       <div class="seg-row" id="fxTypeRow"></div>
+      <div class="field-label">Driven by the knob of &mdash; the effect follows that stem's own position knob, however it is turned: by hand, a motion, a phone or the camera. In front = least, behind = most</div>
+      <select id="fxKnobSel" class="ss-list" aria-label="Driven by the knob of"></select>
       <div class="fx-now">
         <svg viewBox="0 0 64 64" class="fx-dial" aria-hidden="true">
           <circle class="knob-track" cx="32" cy="32" r="27"></circle>
@@ -870,104 +873,6 @@
         <div><div class="fx-val" id="fxVal">0%</div><div class="hint left" id="fxWhat"></div></div>
       </div>
       <div class="weight-row"><label>Mix</label><input type="range" id="fxMix" min="0" max="1" step="0.01"><output id="fxMixOut"></output></div>
-
-      <div class="field-label">Knob turned by</div>
-      <div class="seg-row" id="fxCtlRow">
-        <button class="seg-btn" data-value="spatial">Spatial</button>
-        <button class="seg-btn" data-value="phone">Phone</button>
-        <button class="seg-btn" data-value="cam">Camera</button>
-        <button class="seg-btn" data-value="none">Rest only</button>
-      </div>
-      <div class="hint left" id="fxCtlHint"></div>
-
-      <div id="fxSecSpatial" hidden>
-      <div class="field-label">Smoothing (final output, any source &mdash; left = smooth/gliding, right = instant/jittery)</div>
-      <div class="seg-row" id="fxSmoothingModeRow">
-        <button class="seg-btn" data-value="0">Fixed</button>
-        <button class="seg-btn" data-value="1">Louder = snappier</button>
-        <button class="seg-btn" data-value="2">Louder = smoother</button>
-      </div>
-      <div class="weight-row"><label id="fxSmoothingLabel">Amount</label><input type="range" id="fxSmoothing" min="0.02" max="1" step="0.01"><output id="fxSmoothingOut"></output></div>
-      <div class="hint left" id="fxSmoothingHint" hidden></div>
-
-      <div class="field-label">Motion from</div>
-      <div class="seg-row" id="fxSourceRow">
-        <button class="seg-btn" data-value="0">FFT</button>
-        <button class="seg-btn" data-value="1">Presets</button>
-        <button class="seg-btn" data-value="2">Mixed</button>
-      </div>
-      <div id="fxMixRow" hidden>
-        <div class="weight-row"><label>FFT&harr;Preset</label><input type="range" id="fxTs2" min="0" max="1" step="0.01"><output id="fxTs2Out"></output></div>
-      </div>
-
-      <div id="fxFftSection">
-        <div class="field-label">From which stem (its sound turns the knob &mdash; any stem can drive another's effect)</div>
-        <div class="seg-row" id="fxFftSrcRow"></div>
-        <div class="field-label">Algorithm</div>
-        <div class="seg-row" id="fxFftModeRow">
-          <button class="seg-btn" data-value="0">Pitch</button>
-          <button class="seg-btn" data-value="1">Onset</button>
-          <button class="seg-btn" data-value="2">Band</button>
-          <button class="seg-btn" data-value="4">Follow</button>
-          <button class="seg-btn" data-value="5">Sections</button>
-          <button class="seg-btn" data-value="6">Beat steps</button>
-        </div>
-        <div class="hint left">Follow = the stem's own stereo position. Sections = a new knob setting at each change in the song. Beat steps = the knob steps on each beat.</div>
-        <div id="fxBeatBlock" hidden>
-          <div class="field-label">Follow &mdash; a steady beat, or every peak</div>
-          <div class="seg-row" id="fxBeatFollowRow">
-            <button class="seg-btn" data-value="0">Steady beat</button>
-            <button class="seg-btn" data-value="1">Every peak</button>
-          </div>
-          <div id="fxBeatSenseBlock" hidden>
-            <div class="field-label">Peak sensitivity</div>
-            <div class="seg-row" id="fxBeatSenseRow">
-              <button class="seg-btn" data-value="0">Hits only</button>
-              <button class="seg-btn" data-value="1">Normal</button>
-              <button class="seg-btn" data-value="2">Everything</button>
-            </div>
-          </div>
-          <div class="field-label">Step every (beats or peaks)</div>
-          <div class="seg-row" id="fxBeatEveryRow">
-            <button class="seg-btn" data-value="1">1</button>
-            <button class="seg-btn" data-value="2">2</button>
-            <button class="seg-btn" data-value="4">4</button>
-            <button class="seg-btn" data-value="8">8</button>
-          </div>
-          <div class="field-label">Knob positions</div>
-          <div class="seg-row nums" id="fxBeatStepsRow">
-            <button class="seg-btn" data-value="2">2</button>
-            <button class="seg-btn" data-value="3">3</button>
-            <button class="seg-btn" data-value="4">4</button>
-            <button class="seg-btn" data-value="6">6</button>
-            <button class="seg-btn" data-value="8">8</button>
-          </div>
-          <div class="field-label">Order</div>
-          <div class="seg-row pairs" id="fxBeatPatternRow">
-            <button class="seg-btn" data-value="0">&rarr; Clockwise</button>
-            <button class="seg-btn" data-value="1">&larr; Anticlockwise</button>
-            <button class="seg-btn" data-value="2">&harr; Back and forth</button>
-            <button class="seg-btn" data-value="3">Shuffle</button>
-          </div>
-          <div class="field-label">Nudge (ms &mdash; later if the step feels early, earlier if late)</div>
-          <div class="weight-row"><label>Nudge</label><input type="range" id="fxBeatNudge" min="-200" max="200" step="5"><output id="fxBeatNudgeOut"></output></div>
-        </div>
-      </div>
-
-      <div id="fxPresetSection">
-        <div class="field-label">Preset motion</div>
-        <div class="seg-row" id="fxPresetModeRow">
-          <button class="seg-btn" data-value="0">Circle</button>
-          <button class="seg-btn" data-value="1">Sine</button>
-        </div>
-        <div id="fxPresetRateBlock">
-          <div class="weight-row"><label>Rate</label><input type="range" id="fxPresetRate" min="0" max="1" step="0.01"><output id="fxPresetRateOut"></output></div>
-        </div>
-      </div>
-      </div>
-
-      <div class="field-label">Rest (where the knob sits before any motion &mdash; 0&deg; = minimum, &plusmn;180&deg; = maximum)</div>
-      <div class="weight-row"><label>Deg</label><input type="range" id="fxBase" min="-180" max="180" step="1"><output id="fxBaseOut"></output></div>
     </div>
   </aside>
 

@@ -40,14 +40,15 @@
 
   const GAP = 10;      // the page's own margin
   function keepInView(app) {
-    const windows = () => [...app.children].filter((el) => el.classList.contains('panel') && !el.hidden);
+    const windows = () => [...app.children].filter((el) => el.classList.contains('panel') && el.id !== 'sideCol' && !el.hidden);   // the menus lie over them
     const fit = () => {
+      const nb = document.getElementById('nowBar'), bar = nb ? nb.offsetHeight : 0;      // what plays (stageui.js) lies above them
+      app.style.setProperty('--bar', bar + 'px');
       app.classList.remove('stick');
       const els = windows().filter((el) => el.offsetParent !== null || getComputedStyle(el).position === 'fixed');
       for (const el of els) el.style.top = '';
       const row = els.length > 1 && els.every((el) => Math.abs(el.offsetTop - els[0].offsetTop) < 2);
       if (!row) return;
-      const nb = document.getElementById('nowBar'), bar = nb ? nb.offsetHeight : 0;      // what plays (stageui.js) lies above them
       for (const el of els) el.style.top = Math.min(GAP + bar, window.innerHeight - el.offsetHeight - GAP) + 'px';
       app.classList.add('stick');
     };

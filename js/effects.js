@@ -1,14 +1,15 @@
-// Effects: a second motion per stem that turns an effect's knob instead of moving the stem.
-// The web app (motion.js FxMotion + engine.js setEffect / setFxKnob), the rig page and the bridge
+// Effects: one per stem, driven by a stem's position knob.
+// The web app (motion.js FxKnob + engine.js setEffect / setFxKnob), the rig page and the bridge
 // (bridge/server.js -> pd/spatial/fx-control.pd + stem-fx.pd) all read this one file, the same
 // way events.js is shared.
 //
-// Per stem the Effects menu holds which effect (fx), how much of it at most (fxMix), who turns
-// its knob (ctl: 'spatial' | 'phone' | 'cam' | null) and a full set of Motion control settings
-// (FFT / Presets / Mixed, algorithm, source stem, smoothing, Beat steps). That motion gives an
-// angle like a stem's; the angle is the knob: straight ahead (0 deg) = knob at minimum, behind
-// (+-180) = knob at maximum, linear in between, so a full circle sweeps the knob up and down
-// with no jump. The "Rest" slider (base) is where the knob sits before any motion is added.
+// Per stem the Effects menu holds which effect (fx), how much of it at most (fxMix) and whose
+// position knob drives it (knobSrc, an index into the stems; its own to begin with; -1 = none: the
+// effect stands still, halfway, and only its Mix is set). That stem's
+// angle is the effect's knob: straight ahead (0 deg) = minimum, behind (+-180) = maximum, linear in
+// between, so a full circle sweeps it up and down with no jump. Anything that turns the stem (the
+// dial, a motion, a phone, the camera, Perform) therefore turns the effect; there are no separate
+// motion settings for effects (there were until 2026-12-26: `ctl` and a set of Motion control's).
 (function () {
   'use strict';
 
@@ -55,22 +56,10 @@
   const wrap180 = (d) => ((d + 180) % 360 + 360) % 360 - 180;
   const knobOf = (deg) => Math.min(1, Math.abs(wrap180(deg)) / 180);
 
-  // Motion settings, the same names and meaning as a stem's Motion control (the bridge's
-  // spatialDefaults, motion.js StemMotion), minus sound events. Presets on by default with a
-  // slow circle: picking an effect and Spatial is enough to hear the knob move.
-  function motionDefaults(index, stemCount) {
-    return {
-      fftMode: 0, presetMode: 0, presetRate: 0.1, blendMode: 0,
-      blendWeights2: [0, 1], blendWeights3: [0.333, 0.333, 0.334],
-      tempoSource: 0, tempoBpm: 120, base: 0, fftSrc: index, smoothing: 1, smoothingMode: 0,
-      beatSrc: stemCount, beatEvery: 1, beatSteps: 4, beatPattern: 0, beatNudge: 0, beatFollow: 0, beatSense: 1,
-    };
-  }
-  function defaults(index, stemCount) {
-    return Object.assign({ fx: 0, fxMix: 1, ctl: null }, BAND_DEFAULTS, motionDefaults(index, stemCount));
+  function defaults(index) {
+    return Object.assign({ fx: 0, fxMix: 1, knobSrc: index }, BAND_DEFAULTS);
   }
 
-  const num = (v, d) => (Number.isFinite(Number(v)) ? Number(v) : d);
   // One value, checked; undefined if it is not acceptable. Shared by the bridge and both pages.
   function clean(param, value, stemCount) {
     const v = Number(value);
@@ -80,37 +69,14 @@
       case 'bandOn': return v === 0 || v === 1 ? v : undefined;
       case 'bandListen': return v === 0 || v === 1 || v === 2 ? v : undefined;
       case 'bandLo': case 'bandHi': return Number.isFinite(v) ? Math.round(Math.max(BAND_MIN, Math.min(BAND_MAX, v))) : undefined;
-      case 'ctl': return value === 'spatial' || value === 'phone' || value === 'cam' ? value : value === null ? null : undefined;
-      case 'fftMode': return [0, 1, 2, 4, 5, 6].includes(v) ? v : undefined;
-      case 'presetMode': return Number.isFinite(v) ? (v >= 0.5 ? 1 : 0) : undefined;
-      case 'presetRate': return Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : undefined;
-      case 'blendMode': return v === 0 || v === 1 ? v : undefined;
-      case 'blendWeights2': return Array.isArray(value) && value.length === 2 ? value.map((x) => Math.max(0, Math.min(1, num(x, 0)))) : undefined;
-      case 'blendWeights3': {
-        if (!Array.isArray(value) || value.length !== 3) return undefined;
-        const raw = value.map((x) => Math.max(0, num(x, 0))), sum = raw.reduce((a, b) => a + b, 0) || 1;
-        return raw.map((x) => x / sum);
-      }
-      case 'tempoSource': return [0, 1, 2].includes(v) ? v : undefined;
-      case 'tempoBpm': return Number.isFinite(v) ? Math.max(20, Math.min(300, v)) : undefined;
-      case 'base': return Number.isFinite(v) ? wrap180(v) : undefined;
-      case 'fftSrc': return Number.isInteger(v) && v >= 0 && v < stemCount ? v : undefined;
-      case 'smoothing': return Number.isFinite(v) ? Math.max(0.01, Math.min(1, v)) : undefined;
-      case 'smoothingMode': return [0, 1, 2].includes(v) ? v : undefined;
-      case 'beatSrc': return Number.isInteger(v) && v >= 0 && v <= stemCount ? v : undefined;
-      case 'beatEvery': return [1, 2, 4, 8].includes(v) ? v : undefined;
-      case 'beatSteps': return [2, 3, 4, 6, 8].includes(v) ? v : undefined;
-      case 'beatPattern': return [0, 1, 2, 3].includes(v) ? v : undefined;
-      case 'beatNudge': return Number.isFinite(v) ? Math.max(-200, Math.min(200, v)) : undefined;
-      case 'beatFollow': return v === 0 || v === 1 ? v : undefined;
-      case 'beatSense': return [0, 1, 2].includes(v) ? v : undefined;
+      case 'knobSrc': return value !== null && Number.isInteger(v) && v >= -1 && v < stemCount ? v : undefined;
       default: return undefined;
     }
   }
   // A whole stem's settings from anywhere (a saved file, an older version): valid values kept,
   // the rest default.
   function normalise(st, index, stemCount) {
-    const out = defaults(index, stemCount);
+    const out = defaults(index);
     if (!st || typeof st !== 'object') return out;
     for (const k of Object.keys(out)) {
       if (st[k] === undefined) continue;
@@ -119,9 +85,10 @@
     }
     return out;
   }
-  // Is the knob being turned at all? Only then does anything run (Pd switches the stem's effect
-  // motion off, the web app skips it).
-  const isOn = (st) => !!st && st.fx > 0 && !!st.ctl;
+  // The angle an effect's knob is at: that of the stem driving it (angleOf(index)), or halfway with none.
+  const angleFor = (st, angleOf) => (st.knobSrc < 0 ? 90 : angleOf(st.knobSrc));
+  // Only with an effect does anything run (Pd switches the stem's effect knob off, the web app skips it).
+  const isOn = (st) => !!st && st.fx > 0;
 
   // What the knob (0..1) and the mix do to each effect: the numbers both rigs use. Every effect
   // plays dry * the stem + wet * the effect's output. pd/spatial/generate_effects.py has the same
@@ -139,7 +106,7 @@
     crush: (k, mix) => ({ bits: 16 - 13 * k, wet: mix, dry: 1 - mix }),
   };
 
-  const api = { LIST, COUNT, BAND_DEFAULTS, BAND_STAGE, BAND_PRESETS, BAND_MIN, BAND_MAX, bandStages, knobOf, defaults, motionDefaults, clean, normalise, isOn, params, ECHO_S, CHORUS_MS, CHORUS_HZ };
+  const api = { LIST, COUNT, BAND_DEFAULTS, BAND_STAGE, BAND_PRESETS, BAND_MIN, BAND_MAX, bandStages, knobOf, angleFor, defaults, clean, normalise, isOn, params, ECHO_S, CHORUS_MS, CHORUS_HZ };
   if (typeof window !== 'undefined') window.SSEffects = api;
   if (typeof module !== 'undefined') module.exports = api;
 })();
