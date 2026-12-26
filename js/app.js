@@ -137,7 +137,7 @@ function refreshStatus() {
 let deviceList = [];         // the sound inputs the browser named last
 async function listDevices() { const l = await engine.inputDevices().catch(() => null); if (l) { deviceList = l.filter((d) => d.deviceId && d.deviceId !== 'default'); stage.cards(); } return l || []; }
 const inputPick = SSStage.inputKit({
-  fed: (s) => (sep.on && !engine.playing && SEP_STEMS.includes(s) ? 'Live separate' : ''),
+  fed: (s) => (SEP_STEMS.includes(s) && layerOf(s) === 'live' ? 'The live separator' : ''),
   isInput: (s) => IS_INPUT.has(s), deck: (s) => { const v = decks.view().decks[INPUT_STEMS.indexOf(s)]; return !!(v && v.heard); },
   device: (s) => (liveSettings[s].pair ? liveSettings[s].deviceId : null),
   devices: (s) => {
@@ -152,11 +152,33 @@ const inputPick = SSStage.inputKit({
   instruments: SSSynth.INSTRUMENTS, instrument: (s) => instruments.status().stems[s].inst, setInstrument: (s, id) => { instruments.handle({ stem: s, param: 'inst', value: id }, 'panel'); synthSoon(); refreshCards(); },
   settings: (s) => { if (activeExtStem !== s) openExtPanel(s); },
 });
+// The two layers of a stem, the song's own and the live separator's (js/layers.js, which the rig's bridge runs too).
+let sepLeaving = false;
+const layers = new SSLayers.Layers({
+  now: () => ({ playing: engine.playing, position: engine.song ? engine.position() : 0 }),
+  sep: () => { const st = engine.sep && engine.sep.unit.status.state; return !sep.on || sepLeaving ? 'off' : st === 'running' ? 'on' : st === 'error' || st === 'lost' ? 'bad' : 'starting'; },
+  hears: () => !!engine.sep && performance.now() - engine.sep.unit.soundAt < 4000,
+  start: () => {},
+  bar: (t) => {
+    if (decks.state === 'ready' && loadedSong && decks.song && decks.song.name === loadedSong.name && decks.info.beat) return SSLayers.nextBar(decks.info.beat, t);
+    const b = engine.beatsOf(); return b && b.status === 'ready' && b.data.song ? SSLayers.nextFourth(b.data.song.beats, t) : null;
+  },
+  gains: (song, live, ms) => engine.setLayers(song, live, ms),
+  changed: () => { refreshCards(); stage.bar(); requestRadar(); },
+});
+engine.stemLayers = layers; let layerTimer = 0;
+const layerRun = () => { if (!layerTimer) layerTimer = setInterval(() => { layers.tick(); if (!sep.on && !sepBusy && !Object.keys(layers.wait).length) { clearInterval(layerTimer); layerTimer = 0; } }, 25); };
+const layerOf = (s) => (IS_INPUT.has(s) ? 'song' : layers.of(s));
+const layersView = () => Object.assign(layers.view(), { source: sep.source === 'tab' ? 'A browser tab' : sep.source === 'online' ? onlineSettings[sep.stem].title || 'A link' : sep.label || 'Default input', quiet: sep.on && !layers.host.hears() });
+async function setLayer(stems, to) {
+  if (to === 'live' && !sep.on) { layers.set(stems, to); await sepTurn(true); if (!sep.on) { layers.drop(); return; } } else layers.set(stems, to);
+  layerRun();
+}
 const stage = SSStage.create({
   stems: ALL_STEMS, title: stemTitle, colour: (s) => STEM_COLOR[s], isInput: (s) => IS_INPUT.has(s), level: (s) => engine.levelOf(s), muted: (s) => mutedStems.has(s), silent: (s) => engine.silent(s),
   absent: (s) => (IS_INPUT.has(s) || !stemAbsent(s) ? '' : inSeparation(s) ? 'Part of ' + inSeparation(s).slice(3) : engine.song ? 'Not in this song' : ''),
   now: () => ({ name: loadedSong ? loadedSong.name : null, title: loadedSong ? loadedSong.name : loading ? loading.song.name : '', playing: engine.playing, duration: engine.song ? engine.song.duration : 0, loading: loading ? loading.pct : null, sep: sep.on && !engine.playing }),
-  sepStems: () => SEP_STEMS, dj: () => dj.view().now || null, decks: () => decks.view(),
+  sepStems: () => SEP_STEMS, layers: layersView, setLayer, dj: () => dj.view().now || null, decks: () => decks.view(),
   sources: (s) => {
     const out = [], l = engine.live[s]; if (l) out.push({ kind: 'device', name: l.deviceId === engine.tabAudioId ? 'A browser tab' : l.deviceId === engine.systemAudioId ? 'Sound of this computer' : liveSettings[s].label || 'Default input' });
     if (IS_INPUT.has(s)) { if (engine.onlinePlaying(s)) out.push({ kind: 'link', name: onlineSettings[s].title || 'Online audio' }); const n = synthUi.label(s); if (n) out.push({ kind: 'synth', name: n }); } return out;
@@ -270,7 +292,7 @@ const stemAbsent = (stem) => IS_INPUT.has(stem) ? !inputAdded[stem] : inSeparati
   : engine.song ? stemNote(stem) === 'silent' : IS_PART.has(stem);
 const stemShown = (stem) => !stemAbsent(stem);
 // While Live separate runs alone, what this stem would play is part of one of its four: 'in drums' or 'in other'.
-const inSeparation = (stem) => (sep.on && !engine.playing && !SEP_STEMS.includes(stem) && !IS_INPUT.has(stem) && !engine.live[stem] ? (IS_PART.has(stem) ? 'in drums' : 'in other') : '');
+const inSeparation = (stem) => (sep.on && !engine.playing && layerOf(stem) === 'live' && !SEP_STEMS.includes(stem) && !IS_INPUT.has(stem) && !engine.live[stem] ? (IS_PART.has(stem) ? 'in drums' : 'in other') : '');
 
 // Why a stem has no sound right now, or '' if it has.
 function stemNote(stem) {
@@ -2952,9 +2974,10 @@ async function sepRun(fresh) {
   if (sepBusy) return false;
   sepBusy = true; refreshSepPanel();
   try {
+    if (!sep.on) layers.tick();      // a song that plays is what is heard until somebody says otherwise
     await engine.separate(sepConfig(fresh));
     const was = sepRunning;
-    sep.on = true;
+    sep.on = true; layerRun();
     sepRunning = { source: sep.source, deviceId: sep.deviceId, label: sep.label, pair: sep.pair, stem: sep.stem };
     // A link that only the separator was playing stops with it; a new one starts.
     if (was && was.source === 'online' && (sep.source !== 'online' || was.stem !== sep.stem) && !inputAdded[was.stem]) engine.playOnline(was.stem, false);
@@ -2970,14 +2993,18 @@ async function sepRun(fresh) {
 // The cards, the radar and the panels follow separation going on or off.
 function sepShown() { refreshSepPanel(); refreshCards(); refreshExtPanel(); updateStemLabel(); requestRadar(); refreshTransportButtons(); }
 async function sepTurn(on) {
-  if (!on) { engine.separateOff(); sepEnded(); return; }
+  if (!on) {
+    if (sepLeaving) return;
+    if (engine.playing && SEP_STEMS.some((s) => layers.live(s))) { sepLeaving = true; layers.tick(); await new Promise((r) => setTimeout(r, 450)); sepLeaving = false; if (!sep.on) return; }      // the song comes back under it first
+    engine.separateOff(); sepEnded(); return;
+  }
   if (sepHelper.state !== 'ready' && !(await checkSepHelper())) { if (!sepOpen) toggleSepPanel(); return; }
   if (sep.source === 'online' && !engine.hasOnline(sep.stem)) { toast('Load a link first.', 3000); return; }
-  if (await sepRun(false) && engine.playing) { engine.pause(); sepShown(); }
+  await sepRun(false);
 }
 function sepEnded() {
   const was = sepRunning;
-  sep.on = false; sepRunning = null;
+  sep.on = false; sepRunning = null; layers.tick();
   if (was && was.source === 'online' && !inputAdded[was.stem]) engine.playOnline(was.stem, false);
   sepShown();
 }
@@ -2997,7 +3024,9 @@ function sepStatusText() {
   if (st.state !== 'running') return ['Starting...', false];
   if (sep.source === 'online' && sepRunning && sepRunning.source !== 'online') return ['Still separating what it was. A link takes over as soon as it is loaded.', false];
   if (st.recentLate >= 3) return ['The PC is not keeping up (' + st.recentLate + ' dips in the last minute): the sound falls back into Other for a moment.' + (st.lite ? ' Close other programs.' : ' If it goes on, it switches to Light.'), true];
-  if (SEP_STEMS.every((x) => !(engine.envDb(x) > 40))) return [sep.source === 'online' && !engine.onlinePlaying(sep.stem) ? 'On. Press Play to hear the link.' : 'On, but no sound is coming in yet.', false];
+  const quiet = !layers.host.hears();
+  if (engine.playing && !SEP_STEMS.some((x) => layers.live(x))) return [(quiet ? 'On, but no sound is coming in yet.' : 'Ready.') + ' The song goes on: press Live on a stem, or All stems: Live at the top.', false];
+  if (quiet) return [sep.source === 'online' && !engine.onlinePlaying(sep.stem) ? 'On. Press Play to hear the link.' : 'On, but no sound is coming in yet.', false];
   if (st.autoLite && st.lite) return ['Separating in Light: this PC has no room to spare for Full. Press Full to try it anyway.', false];
   return ['Separating. The PC is keeping up.', false];
 }

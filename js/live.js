@@ -215,7 +215,7 @@
       this.motion = new SSLive.LiveMotion(STEMS);
       this.status = { state: 'starting', error: '', late: 0, recentLate: 0, spare: DELAY, busy: [], lite, autoLite: false };
       this.start0 = 0; this.dips = []; this.since = performance.now();
-      this.over = false;
+      this.over = false; this.soundAt = -1e9;          // when sound last came in
     }
     async start() {
       const { ctx, n } = this;
@@ -263,6 +263,7 @@
         // Frame i is samples i * n and the next 1024; they are played DELAY blocks after they came in.
         const now = this.ctx.currentTime, heard = (this.start0 + (m.feat + DELAY) * this.n + 512) / this.ctx.sampleRate;
         this.motion.push(m.feat, heard - now, m.v, now);
+        for (let k = 0; k < m.v.length; k += SSLive.VALUES) if (m.v[k + 1] > 0.002 || m.v[k + 2] > 0.002) this.soundAt = performance.now();
       } else if (m.helper) this._set({ busy: m.helper.busy });
       else if (m.state) {
         if (m.state === 'running') this.since = performance.now();

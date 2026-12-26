@@ -70,6 +70,7 @@
       this.playing = false;
       this.offset = 0; this.startedAt = 0;
       this.next = null;                    // { song, onSwap, sources, when }: follows without a gap (queueSong)
+      this.layerGain = { song: {}, live: {} };
       this.layers = {};                    // stem -> a deck's sound along with the song (setLayer)
       this.onEnded = null;
       this.onStateChange = null;
@@ -159,6 +160,9 @@
       const ctx = this.ctx;
       const n = { input: ctx.createGain(), split: ctx.createChannelSplitter(2), out: ctx.createGain(), chains: [] };
       // Live input (setLive) joins the stem's file audio here: this gain node is summed into n.input.
+      // The two layers of a stem (setLayers, js/layers.js): the song's own, and what Live separate makes.
+      n.songIn = ctx.createGain(); n.songIn.gain.value = this.layerGain.song[stem] === 0 ? 0 : 1; n.songIn.connect(n.input);
+      n.sepIn = ctx.createGain(); n.sepIn.gain.value = this.layerGain.live[stem] === 0 ? 0 : 1; n.sepIn.connect(n.input);
       n.liveGain = ctx.createGain(); n.liveGain.gain.value = 0;
       n.liveGain.channelCount = 2; n.liveGain.channelCountMode = 'explicit';
       n.liveGain.connect(n.input);
@@ -967,7 +971,7 @@
       if (this.playing && this.sources) {
         const old = this.sources[stem];
         if (old) this._letGo(old, 0.05);
-        this.sources[stem] = this._voice(buf, this.nodes[stem].input, this.ctx.currentTime, Math.min(this.position(), buf.duration), 0.05);
+        this.sources[stem] = this._voice(buf, this.nodes[stem].songIn, this.ctx.currentTime, Math.min(this.position(), buf.duration), 0.05);
         // the song ends with its longest stem, which may now be another one
         for (const s in this.sources) this.sources[s].onended = null;
         this._watchEnd();
@@ -1169,7 +1173,7 @@
       if (!this.sep) {
         const unit = new SSLiveSeparator(this.ctx, { url, lite, insist, onStatus });
         try { await unit.start(); } catch (e) { unit.stop(); if (input) this._releaseInput(deviceId); throw e; }
-        SEP_STEMS.forEach((s, i) => unit.node.connect(this.nodes[s].input, i));
+        SEP_STEMS.forEach((s, i) => unit.node.connect(this.nodes[s].sepIn, i));
         this.sep = { unit, deviceId: null, pair: 0, stem: null, merger: null };
       }
       const sep = this.sep, before = sep.deviceId, had = sep.stem;
@@ -1213,17 +1217,24 @@
       was.stream.getTracks().forEach((t) => t.stop());
     }
 
-    // What the motion modes listen to while it runs (motion.js). A song that plays at the same time goes first,
-    // with its own analysis.
-    sepLeads() { return !!this.sep && !this.playing; }
+    // How loud the song's own stems and the separator's are, { stem: 0..1 } each, over ms (the rig: 320+i, 340+k).
+    setLayers(song, live, ms) {
+      for (const [of, key, node] of [[song, 'song', 'songIn'], [live, 'live', 'sepIn']]) for (const s in of) {
+        this.layerGain[key][s] = of[s]; const n = this.nodes && this.nodes[s]; if (!n || !this.ctx) continue;
+        const g = n[node].gain, t = this.ctx.currentTime; g.cancelScheduledValues(t); g.setValueAtTime(g.value, t); g.linearRampToValueAtTime(of[s], t + ms / 1000);
+      }
+    }
+    // Is what Live separate makes heard: on this stem, or as 'mix' on its own. What the motion modes listen to while it
+    // runs (motion.js); a stem that plays the song's keeps the song's own analysis. stemLayers: js/layers.js, set by the page.
+    sepLeads(name = 'mix') { return !!this.sep && (this.stemLayers ? this.stemLayers.live(name) : !this.playing); }
     // The stem a motion really hears when its source is number i.
     heardSource(i) {
       const name = this.stems[i];
-      return this.sepLeads() && STANDS_IN[name] && !this.live[name] ? STANDS_IN[name] : name;
+      return STANDS_IN[name] && this.sepLeads(STANDS_IN[name]) && !this.live[name] ? STANDS_IN[name] : name;
     }
     // The running analysis (livemotion.js) that knows this stem, or 'mix'; null: the song's own has to do.
     liveMotion(name) {
-      if (!this.sepLeads() || !(name === 'mix' || SEP_STEMS.includes(name))) return null;
+      if (!(name === 'mix' || SEP_STEMS.includes(name)) || !this.sepLeads(name)) return null;
       const m = this.sep.unit.motion;
       return m.fresh(this.ctx.currentTime) ? m : null;
     }
@@ -1336,7 +1347,7 @@
       for (const s of this.stems) {
         const buf = song.buffers[s];
         if (!buf) continue;
-        const src = this._voice(buf, this.nodes[s].input, when, Math.max(0, Math.min(offset - base, buf.duration)), up);
+        const src = this._voice(buf, this.nodes[s].songIn, when, Math.max(0, Math.min(offset - base, buf.duration)), up);
         if (song.cut) src.stop(when + Math.max(0, song.cut - offset));
         sources[s] = src;
       }
