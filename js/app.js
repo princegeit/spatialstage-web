@@ -156,7 +156,7 @@ const inputPick = SSStage.inputKit({
 let sepLeaving = false;
 const layers = new SSLayers.Layers({
   now: () => ({ playing: engine.playing, position: engine.song ? engine.position() : 0 }),
-  sep: () => { const st = engine.sep && engine.sep.unit.status.state; return !sep.on || sepLeaving ? 'off' : st === 'running' ? 'on' : st === 'error' || st === 'lost' ? 'bad' : 'starting'; },
+  sep: () => { const st = engine.sep && engine.sep.unit.status.state; return !sep.on || sepLeaving ? 'off' : st === 'running' ? (!sepRunning || sepRunning.source !== 'file' || sepFile.ready ? 'on' : sepFile.state === 'error' ? 'bad' : 'soon') : st === 'error' || st === 'lost' ? 'bad' : 'starting'; },
   hears: () => !!engine.sep && performance.now() - engine.sep.unit.soundAt < 4000,
   start: () => {},
   bar: (t) => {
@@ -169,8 +169,9 @@ const layers = new SSLayers.Layers({
 engine.stemLayers = layers; let layerTimer = 0;
 const layerRun = () => { if (!layerTimer) layerTimer = setInterval(() => { layers.tick(); if (!sep.on && !sepBusy && !Object.keys(layers.wait).length) { clearInterval(layerTimer); layerTimer = 0; } }, 25); };
 const layerOf = (s) => (IS_INPUT.has(s) ? 'song' : layers.of(s));
-const layersView = () => Object.assign(layers.view(), { source: sep.source === 'tab' ? 'A browser tab' : sep.source === 'online' ? onlineSettings[sep.stem].title || 'A link' : sep.label || 'Default input', quiet: sep.on && !layers.host.hears() });
+const layersView = () => Object.assign(layers.view(), { source: sep.source === 'tab' ? 'A browser tab' : sep.source === 'file' ? (sep.file ? sep.file.title : 'A song file') : sep.source === 'online' ? onlineSettings[sep.stem].title || 'A link' : sep.label || 'Default input', quiet: sep.on && !layers.host.hears() });
 async function setLayer(stems, to) {
+  decks.take(stems, to);
   if (to === 'live' && !sep.on) { layers.set(stems, to); await sepTurn(true); if (!sep.on) { layers.drop(); return; } } else layers.set(stems, to);
   layerRun();
 }
@@ -2900,8 +2901,8 @@ extOnlineGainEl.addEventListener('input', () => {
 
 // One source split into vocals, drums, bass and other by the helper while it plays. The choices are kept in this
 // browser; being on is not, so a reloaded page never opens an input by itself. (sep and SEP_STEMS: at the top.)
-const SEP_SOURCES = ['tab', 'device', 'online'];
-Object.assign(sep, { source: 'tab', deviceId: '', label: '', pair: 1, gain: 1, stem: INPUT_STEMS[0], lite: false, insist: false }, pref('sep', {}), { on: false });
+const SEP_SOURCES = ['tab', 'device', 'online', 'file'];
+Object.assign(sep, { source: 'tab', deviceId: '', label: '', pair: 1, gain: 1, stem: INPUT_STEMS[0], lite: false, insist: false, file: null }, pref('sep', {}), { on: false });
 const saveSep = () => { const { on, ...rest } = sep; setPref('sep', rest); };
 let sepBusy = false, sepGainTouched = 0, sepHelperTimer = null;
 let sepRunning = null;      // the source that is playing: what a choice that fails goes back to
@@ -2978,10 +2979,11 @@ async function sepRun(fresh) {
     await engine.separate(sepConfig(fresh));
     const was = sepRunning;
     sep.on = true; layerRun();
-    sepRunning = { source: sep.source, deviceId: sep.deviceId, label: sep.label, pair: sep.pair, stem: sep.stem };
+    sepRunning = { source: sep.source, file: sep.file, deviceId: sep.deviceId, label: sep.label, pair: sep.pair, stem: sep.stem };
     // A link that only the separator was playing stops with it; a new one starts.
     if (was && was.source === 'online' && (sep.source !== 'online' || was.stem !== sep.stem) && !inputAdded[was.stem]) engine.playOnline(was.stem, false);
     if (sep.source === 'online' && !engine.onlinePlaying(sep.stem)) engine.playOnline(sep.stem, true);
+    if (sep.source === 'file' && (!sepFile.file || sepFile.file.name !== sep.file.name)) sepFile.choose(sep.file); else sepFile.tick();
     if (sep.source === 'device') fillSepDevices();      // their names appear once permission is given
     return true;
   } catch (e) {
@@ -3000,11 +3002,12 @@ async function sepTurn(on) {
   }
   if (sepHelper.state !== 'ready' && !(await checkSepHelper())) { if (!sepOpen) toggleSepPanel(); return; }
   if (sep.source === 'online' && !engine.hasOnline(sep.stem)) { toast('Load a link first.', 3000); return; }
+  if (sep.source === 'file' && !sep.file) { toast('Pick a song first.', 3000); if (!sepOpen) toggleSepPanel(); return; }
   await sepRun(false);
 }
 function sepEnded() {
   const was = sepRunning;
-  sep.on = false; sepRunning = null; layers.tick();
+  sep.on = false; sepRunning = null; sepFile.tick(); layers.tick();
   if (was && was.source === 'online' && !inputAdded[was.stem]) engine.playOnline(was.stem, false);
   sepShown();
 }
@@ -3012,7 +3015,7 @@ function sepEnded() {
 async function sepChange(patch) {
   Object.assign(sep, patch);
   saveSep(); refreshSepPanel();
-  if (sep.on && !(sep.source === 'online' && !engine.hasOnline(sep.stem))) await sepRun(false);
+  if (sep.on && !(sep.source === 'online' && !engine.hasOnline(sep.stem)) && !(sep.source === 'file' && !sep.file)) await sepRun(false);
 }
 
 function sepStatusText() {
@@ -3023,6 +3026,7 @@ function sepStatusText() {
   if (st.state === 'lost') return ['The helper does not answer: is its window still open? Until it is back the sound plays unseparated from Other.', true];
   if (st.state !== 'running') return ['Starting...', false];
   if (sep.source === 'online' && sepRunning && sepRunning.source !== 'online') return ['Still separating what it was. A link takes over as soon as it is loaded.', false];
+  if (sep.source === 'file') { const f = SSStage.fileText(sep.file, sepFile.view(), sepRunning && sepRunning.source === 'file'); if (f) return f; }
   if (st.recentLate >= 3) return ['The PC is not keeping up (' + st.recentLate + ' dips in the last minute): the sound falls back into Other for a moment.' + (st.lite ? ' Close other programs.' : ' If it goes on, it switches to Light.'), true];
   const quiet = !layers.host.hears();
   if (engine.playing && !SEP_STEMS.some((x) => layers.live(x))) return [(quiet ? 'On, but no sound is coming in yet.' : 'Ready.') + ' The song goes on: press Live on a stem, or All stems: Live at the top.', false];
@@ -3124,6 +3128,7 @@ function refreshSepPanel() {
   $('sepAgainBtn').hidden = !(sep.on && sepRunning && sepRunning.source === 'tab');
   $('sepDeviceBlock').hidden = sep.source !== 'device';
   $('sepOnlineBlock').hidden = sep.source !== 'online';
+  $('sepFileBlock').hidden = sep.source !== 'file'; if (sep.source === 'file') sepPicker.refresh(sep.file ? sep.file.name : '');
   $('sepGainBlock').hidden = sep.source === 'online';
   if (Date.now() - sepGainTouched > 1000) $('sepGain').value = sep.gain;
   $('sepGainOut').textContent = Math.round(sep.gain * 100) + '%';
@@ -3147,6 +3152,11 @@ function refreshSepPanel() {
   $('sepPlayBtn').title = sep.on ? '' : 'Turn Live separate on first';
   $('sepLoopBtn').classList.toggle('active', !!o.loop);
 }
+const sepPicker = SSStage.filePicker({
+  list: async (q) => music.list({ q, count: 60 }), choose: (file) => sepChange({ file }),
+  folder: { label: (m) => (m.ask ? 'Open “' + m.ask + '” again' : m.folders.length ? 'Add a folder' : 'Open a music folder'), open: () => (music.list({ count: 0 }).ask ? music.again() : music.pick()).catch((e) => toast('It could not be opened: ' + e.message, 4000)) },
+});
+$('sepFileBlock').append(sepPicker.el);
 $('sepCloseBtn').addEventListener('click', () => { if (sepOpen) toggleSepPanel(); });
 $('sepMoveBtn').addEventListener('click', sepMove);
 $('sepOnBtn').addEventListener('click', () => { sepTurn(!sep.on); buzz(15); });
@@ -3843,7 +3853,7 @@ const mixId = (song) => { if (!mixIds.has(song)) mixIds.set(song, 'mix piece ' +
 const isMix = () => !!engine.song && !songs.some((s) => s.name === engine.song.name);
 // Songs that are not split: those of a folder of this PC, and those of the list that still play as one sound.
 const plainSong = (name) => { const s = songs.find((x) => x.name === name); return s && canSplit(s) ? s : null; };
-const music = SSMusic.create({ fileOf: (name) => (plainSong(name) || {}).file || null, changed: () => { if (deckReady) deckWin.musicChanged(); }, sound: (k, run, at, x) => { const l = liveSounds.get(run); if (l) engine.addPart(l, at, x); }, cleared: (run) => { const l = liveSounds.get(run); if (l) l.parts.length = 0; } });
+const music = SSMusic.create({ fileOf: (name) => (plainSong(name) || {}).file || null, changed: () => { if (!deckReady) return; deckWin.musicChanged(); if (sepOpen && sep.source === 'file') sepPicker.load(); if (sepFile.state === 'error' && sepFile.file && music.find(sepFile.file.name)) sepFile.again(); }, sound: (k, run, at, x) => { const l = liveSounds.get(run); if (l) engine.addPart(l, at, x); }, cleared: (run) => { const l = liveSounds.get(run); if (l) l.parts.length = 0; } });
 let deckReady = false; const liveSounds = new Map();      // run -> a sound that is still being made
 async function deckLook(name, stems, strict) {
   const piece = isMix() && mixId(engine.song) === name, song = piece ? { name } : songs.find((s) => s.name === name); if (!song) throw new Error('it is not in the list');
@@ -3861,10 +3871,37 @@ async function deckLook(name, stems, strict) {
   }
   return { info, stems, src: stems && { rate: src.rate, frames: src.frames, st: st.map((s, i) => (want[i] ? s : null)) } };
 }
-const deckArmed = [null, null], liveNow = () => ({ id: isMix() ? mixId(engine.song) : engine.song ? engine.song.name : null, position: engine.song ? engine.position() : 0, playing: engine.playing });
+const deckArmed = [null, null, null], liveNow = () => ({ id: isMix() ? mixId(engine.song) : engine.song ? engine.song.name : null, position: engine.song ? engine.position() : 0, playing: engine.playing });
 setInterval(() => { if (music.active()) music.live('now', liveNow()); }, 200);
 const deckBusy = async (f) => { deckWork++; try { return await f(); } finally { deckWork--; } };
+const deckHas = (k, sound) => { deckArmed[k] = sound; music.live('keep', k, sound ? sound.run || 0 : null); for (const n of [...liveSounds.keys()]) if (!deckArmed.some((s) => s && s.run === n) && !music.waits(n)) liveSounds.delete(n); };
+// An unsplit song on "deck" k along the song `base`, made as it is heard. What it gives: the sound, and what decklive.js said of it.
+async function deckLiveStart(k, base, o, on) {
+  await engine.ensure(); const B = (await deckLook(base)).info, sound = { rate: B.rate, length: B.frames, duration: B.frames / B.rate, parts: [] }; music.live('now', liveNow());
+  const r = await music.start(k, Object.assign({ base: { beat: B.beat, key: B.key, rms: B.rms, rate: B.rate, frames: B.frames }, baseId: base }, o), Object.assign({ run: (n) => { sound.run = n; liveSounds.set(n, sound); } }, on));
+  return { r, sound };
+}
+// What Live separate hears can be a song of the music folder (js/layers.js; the rig's sepFile): deck number 2, into the separator.
+const sepFile = new SSLayers.FileSource({
+  now: liveNow,
+  wanted: () => sep.on && !!sepRunning && sepRunning.source === 'file',
+  match: async (file, id, place, say) => { const { r, sound } = await deckLiveStart(2, id, { name: file.name, stems: SEP_STEMS, everywhere: true, move: place ? place.move : undefined, tune: place ? place.tune : undefined }, { say, wave: () => {} }); const B = (await deckLook(id)).info.beat; return { move: r.move, shift: r.shift, sound, there: (t) => r.cells[Math.floor(SSDJMash.barOf(B, t))] === '1' }; },
+  arm: (sound, over) => { deckHas(2, sound); if (engine.sep && !(over && engine.layers['@sep'] && engine.layers['@sep'].song !== engine.song)) engine.setLayer('@sep', sound); },
+  alone: async (file) => {
+    if (!file) return engine.sepAlone(null);
+    const x = await music.read(file.name); if (engine.playing || sepFile.file !== file || !sepFile.host.wanted()) return;
+    const b = engine.ctx.createBuffer(2, x[0].length, 44100); x.forEach((a, c) => b.copyToChannel(a, c)); engine.sepAlone(b);
+  },
+  changed: () => { refreshSepPanel(); layers.tick(); stage.bar(); },
+});
+setInterval(() => sepFile.tick(), 200);
 const decks = new SSDecks.Decks({
+  layers, separator: {
+    // A tab or an input needs somebody who allows it: only what plays by itself.
+    begin: async () => { if ((sep.source === 'file' ? !!sep.file : sep.source === 'online' && engine.hasOnline(sep.stem)) && (sepHelper.state === 'ready' || (SSHelper.seen && await checkSepHelper()))) sepTurn(true); },
+    now: () => (sep.source === 'file' && sep.file ? { source: 'file', file: sep.file, move: sepFile.move, tune: sepFile.tune } : { source: sep.source }),
+    set: async (x) => { if (x.source !== 'file' || !x.file) return; const place = Number.isInteger(x.move) ? { move: x.move, tune: x.tune } : null; Object.assign(sep, { source: 'file', file: x.file }); saveSep(); if (sep.on && sepRunning && sepRunning.source !== 'file') await sepRun(false); sepFile.choose(x.file, place); refreshSepPanel(); },
+  },
   songs: async () => songs.map((s) => ({ name: s.name, title: s.name, duration: s.duration || null, unsplit: canSplit(s) })),
   now: () => ({ song: engine.song ? engine.song.name : null, id: isMix() ? mixId(engine.song) : undefined, mix: isMix(), playing: engine.playing, position: engine.song ? engine.position() : 0 }),
   facts: (name) => djFactsOf(name), tempo: (name) => { const x = songs.find((q) => q.name === name); return (x && djKnown[djId(x)]) || null; },
@@ -3873,8 +3910,7 @@ const decks = new SSDecks.Decks({
   raw: (name) => music.has(name) || !!plainSong(name),
   find: async (name) => { const s = music.find(name); if (!s) { const p = plainSong(name); return p && { name, title: name }; } const there = songs.find((x) => !canSplit(x) && x.name.toLowerCase() === s.title.toLowerCase()); return there ? { name: there.name, title: there.name } : s; },
   live: async (k, { base, from, stems, move, tune, cells }, say) => {
-    await engine.ensure(); const B = (await deckLook(base)).info, wave = 'deck' + k + '#' + ++deckIds, sound = { rate: B.rate, length: B.frames, duration: B.frames / B.rate, parts: [] }; music.live('now', liveNow());
-    const r = await music.start(k, { name: from, stems, base: { beat: B.beat, key: B.key, rms: B.rms, rate: B.rate, frames: B.frames }, baseId: base, move, tune, cells }, { say, wave: (w) => deckKeep(deckWaves, wave, w, 12), run: (n) => { sound.run = n; liveSounds.set(n, sound); } });
+    const wave = 'deck' + k + '#' + ++deckIds, { r, sound } = await deckLiveStart(k, base, { name: from, stems, move, tune, cells }, { say, wave: (w) => deckKeep(deckWaves, wave, w, 12) });
     return { move: r.move, cells: r.cells, shift: r.shift, change: r.change, loose: r.loose, stems: r.stems, whole: r.whole, wave, sound };
   },
   cells: (k, cells) => music.live('cells', k, cells), hint: (name) => music.live('hint', name),
@@ -3891,7 +3927,7 @@ const decks = new SSDecks.Decks({
     deckKeep(deckWaves, wave, r.wave, 12);
     return { move: r.move, cells: r.cells, shift: r.shift, change: r.change, loose: r.loose, stems: g.stems, parts: r.parts, wave, sound };
   }),
-  arm: (k, sound, over) => { deckArmed[k] = sound; music.live('keep', k, sound ? sound.run || 0 : null); for (const n of [...liveSounds.keys()]) if (!deckArmed.some((s) => s && s.run === n) && !music.waits(n)) liveSounds.delete(n); if (!over || engine.layers[INPUT_STEMS[k]] && engine.layers[INPUT_STEMS[k]].song === engine.song) engine.setLayer(INPUT_STEMS[k], sound); },
+  arm: (k, sound, over) => { deckHas(k, sound); if (!over || engine.layers[INPUT_STEMS[k]] && engine.layers[INPUT_STEMS[k]].song === engine.song) engine.setLayer(INPUT_STEMS[k], sound); },
   level: (k, gain, ms) => engine.setLayerGain(INPUT_STEMS[k], gain, ms),
   duck: (stems) => engine.duck(stems.flatMap((s) => (s === 'drums' ? ['drums', ...DRUM_PARTS] : [s]))),
   show: (k) => { addInputStem(INPUT_STEMS[k]); },
@@ -3912,7 +3948,7 @@ const deckWin = SSDeckUI.create({
   load: (name) => { const i = songs.findIndex((s) => s.name === name); if (i >= 0) loadSongIndex(i, true); },
   mutes: { of: () => ALL_STEMS.slice(0, 6).filter((s) => !engine.song || engine.hasStem(s) || (s === 'drums' && songHasParts())), is: (s) => mutedStems.has(s), set: (s, on) => { for (const x of s === 'drums' ? ['drums', ...DRUM_PARTS] : [s]) if (mutedStems.has(x) !== on) setMuted(x, on, true); }, deck: INPUT_STEMS.slice(0, 2) },
   music: { list: async (q) => music.list(q), pick: music.pick, again: music.again, remove: async (f) => music.remove(f) },
-  colours: [STEM_COLOR.input1, STEM_COLOR.input2], changed: () => { if (window.railSync) railSync(); },
+  colours: [STEM_COLOR.input1, STEM_COLOR.input2], stemColour: (s) => STEM_COLOR[s], changed: () => { if (window.railSync) railSync(); },
 });
 $('app').appendChild(deckWin.el); deckWin.state(decks.view()); deckReady = true;
 

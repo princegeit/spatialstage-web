@@ -65,6 +65,8 @@
   .sc-lay button.on { border-color: currentColor; color: inherit; background: rgba(255,255,255,0.09); } .sc-lay button.on span { color: #d0d0d4; }
   .sc-lay button.next, .nb-lay button.next { animation: scNext 0.5s steps(2, jump-none) infinite alternate; } @keyframes scNext { from { border-color: rgba(255,255,255,0.16); } to { border-color: #fff; color: #fff; } }
   @media (prefers-reduced-motion: reduce) { .sc-lay button.next, .nb-lay button.next { animation: none; border: 1px dashed #fff; color: #fff; } }
+  .fp input { width: 100%; box-sizing: border-box; height: 34px; padding: 0 10px; background: #0d0d0f; color: #eee; border: 1px solid rgba(255,255,255,0.18); border-radius: 8px; font-size: 0.82rem; } .fp-list { max-height: 220px; overflow-y: auto; margin: 6px 0; border: 1px solid rgba(255,255,255,0.1); border-radius: 8px; } .fp-list[hidden] { display: none; }
+  .fp-list button { display: block; width: 100%; padding: 6px 10px; border: 0; border-bottom: 1px solid rgba(255,255,255,0.06); background: none; color: #ddd; text-align: left; font: inherit; font-size: 0.78rem; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .fp-list button span { display: block; font-size: 0.66rem; color: #8a8a90; } .fp-list button:hover { background: rgba(255,255,255,0.07); } .fp-list button.on { color: #0f8; font-weight: 600; } .fp > .seg-btn { width: 100%; margin-top: 6px; }
   .nb-lay { order: -1; flex: none; display: grid; grid-template-columns: auto auto; gap: 2px 4px; align-content: center; } .nb-lay i { grid-column: 1 / -1; font-style: normal; font-size: 0.66rem; color: #a0a0a6; } .nb-lay button { padding: 3px 8px; font-size: 0.72rem; } .nb-lay button.on { border-color: #0f8; color: #0f8; }
   .stem-card .card-row { align-items: center; gap: 8px; justify-content: space-between; } .stem-card .knob { flex: 0 1 92px; } .stem-card .fader { width: 24px; flex: none; }
   .sc-sw { display: flex; flex-direction: column; gap: 5px; flex: 0 1 62px; min-width: 46px; } .sc-sw .tog-btn { width: 100%; padding: 6px 2px; font-size: 0.66rem; }
@@ -189,6 +191,31 @@
     };
   }
 
+  // What to say of the file that the separator hears (layers.js FileSource view), or null: nothing special. [text, problem]
+  function fileText(file, v, taken) {
+    if (!file) return ['Pick a song below: it is separated while it plays.', false];
+    if (!taken) return null;
+    if (v.state === 'error') return ['“' + file.title + '” cannot be played: ' + v.error, true];
+    if (v.state !== 'ready') return [v.say || 'Preparing “' + file.title + '”…', false];
+    if (v.along && v.here === false) return ['“' + file.title + '” has nothing at this place of the song, so the song’s own stems play.', false];
+    return null;
+  }
+
+  /* ---- a song that is not split, picked out of the music folder ---- */
+  // p: list(q) async: music.js list(), choose({ name, title }), folder: { label(m), open() }. picker.refresh(name): the one that is chosen
+  function filePicker(p) {
+    style(); const el = h('div', 'fp'), q = h('input'), box = h('div', 'fp-list'), more = h('div', 'hint'), f = h('button', 'seg-btn'); let at = '', ask = 0, soon = 0, seen = false;
+    q.type = 'search'; q.placeholder = 'Find a song in your music folder'; q.setAttribute('aria-label', 'Find a file to separate'); box.setAttribute('role', 'listbox'); box.setAttribute('aria-label', 'Files'); f.type = 'button'; el.append(q, box, more, f);
+    const mark = () => { for (const b of box.children) { const on = b.dataset.name === at; cls(b, 'on', on); b.setAttribute('aria-selected', String(on)); } };
+    async function load() {
+      const n = ++ask; let m; try { m = await p.list(q.value.trim()); } catch (e) { m = { songs: [], total: 0, all: 0, folders: [] }; } if (n !== ask) return; seen = true; box.textContent = '';
+      for (const s of m.songs.slice(0, 60)) { const b = h('button', '', s.title); b.type = 'button'; b.dataset.name = s.name; b.setAttribute('role', 'option'); if (s.folder) b.append(h('span', '', s.folder)); tip(b, s.title); b.addEventListener('click', () => { at = s.name; mark(); p.choose({ name: s.name, title: s.title }); }); box.append(b); }
+      box.hidden = !m.songs.length; const t = !m.all ? (m.scanning ? 'Looking through the folder…' : 'No music folder is open yet.') : !m.total ? 'No song by that name.' : m.total > 60 ? `60 of ${m.total}: type a few letters of the name.` : ''; set(more, t); more.hidden = !t; set(f, p.folder.label(m)); mark();
+    }
+    q.addEventListener('input', () => { clearTimeout(soon); soon = setTimeout(load, 200); }); f.addEventListener('click', () => p.folder.open());
+    return { el, load, refresh: (name) => { if (name !== at) { at = name; mark(); } if (!seen && el.offsetParent) load(); } };
+  }
+
   /* ---- the stage ---- */
 
 
@@ -246,7 +273,7 @@
     }
     // At once after a quiet moment; while stems move, the pages say so with every step (20 a second): then seven times a second.
     let due = false, drawn = 0; const soon = () => { if (due) return; due = true; const go = () => requestAnimationFrame(() => { due = false; drawn = performance.now(); draw(); bar(); }), wait = drawn + 140 - performance.now(); if (wait > 0) setTimeout(go, wait); else go(); };
-    const WHY = { starting: 'the separator starts…', silent: 'waits for sound…', stopped: 'the separator stopped', bar: 'on the next bar' };
+    const WHY = { starting: 'the separator starts…', preparing: 'the file is prepared…', silent: 'waits for sound…', stopped: 'the separator stopped', bar: 'on the next bar' };
     function layer(s, at) {
       const L = host.layers(), n = host.now();
       for (const to in at) {
@@ -308,5 +335,5 @@
     async function facts_() { const n = ++asked; try { const x = await host.library(); if (n !== asked) return; lib = x || {}; } catch (e) { return; } for (const r of listEl.querySelectorAll('.song-item')) fill(r); if (sort.by === 'bpm' || sort.by === 'key') order(); bar(); }
     return { foot, bind, cards: soon, bar: soon, levels, columns, listed, facts: factsSoon, heard, el, get lib() { return lib; } };
   }
-  window.SSStage = { create, motionKit, inputKit, asList, tidy, MOTIONS, now: '<div class="sc-now"><b></b><span></span></div>' };
+  window.SSStage = { create, filePicker, fileText, motionKit, inputKit, asList, tidy, MOTIONS, now: '<div class="sc-now"><b></b><span></span></div>' };
 })();

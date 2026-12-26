@@ -513,7 +513,7 @@
   <aside class="panel" id="sideCol" hidden>
     <div id="sepPanel" hidden>
       <div class="spatial-title"><span>LIVE SEPARATE</span><button id="sepCloseBtn" class="close-btn" title="Close" aria-label="Close live separate panel">&times;</button></div>
-      <div class="hint left">Splits whatever is playing into <b>Vocals, Drums, Bass and Other</b> while it plays. Those four stems move, glow and take effects as usual; the other stems have nothing to play. Turning it on pauses the song.</div>
+      <div class="hint left">Splits whatever is playing into <b>Vocals, Drums, Bass and Other</b> while it plays. Those four stems move, glow and take effects as usual; the song goes on, and Song or Live on each card says which of the two you hear.</div>
       <div id="sepHelperBlock" hidden>
         <div class="hint left" id="sepHelperHint" role="status"></div>
         <button id="sepHelperBtn" class="action"></button>
@@ -525,9 +525,14 @@
       <div class="hint left" id="sepMotionHint" hidden></div>
       <div class="field-label">Sound to separate</div>
       <div class="seg-row" id="sepSourceRow">
-        <button class="seg-btn" data-value="0">Browser tab</button>
+        <button class="seg-btn" data-value="3">Song file</button>
         <button class="seg-btn" data-value="1">Sound input</button>
+        <button class="seg-btn" data-value="0">Browser tab</button>
         <button class="seg-btn" data-value="2">Online link</button>
+      </div>
+      <div id="sepFileBlock" hidden>
+        <div class="field-label">A song of your music folder, not split</div>
+        <div class="hint" style="text-align:left">While a song plays, it runs along with it in the same tempo and key. Without one it plays by itself.</div>
       </div>
       <div id="sepTabBlock" class="hint left">
         Press <b>Turn on</b>, pick the tab with the video in the browser's list and leave <b>Also share tab audio</b> ticked. You then hear the video only through the stems, with the sound about a fifth of a second behind the picture. "Stop sharing" in the browser's bar turns it off as well. Chrome or Edge only.

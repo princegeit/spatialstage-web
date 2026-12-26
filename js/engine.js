@@ -1187,9 +1187,18 @@
       this.setSepGain(gain);
       this._changed();
     }
+    // A file into it (js/layers.js FileSource): along with the song it is a layer like a deck's ('@sep', setLayer), as much ahead
+    // as the separator takes, so that its stems lie on the song's; without a song `buffer` plays by itself, over and over. null: no more.
+    sepAlone(buffer) {
+      const was = this.sepLoop; this.sepLoop = null;
+      if (was) { const g = was.gain.gain, t = this.ctx.currentTime; g.cancelScheduledValues(t); g.setTargetAtTime(0, t, 0.05); was.src.stop(t + 0.4); was.src.onended = () => was.gain.disconnect(); }
+      if (!buffer || !this.sep) return;
+      const src = this.ctx.createBufferSource(), gain = this.ctx.createGain(); src.buffer = buffer; src.loop = true; src.connect(gain); gain.connect(this.sep.unit.input); src.start(); this.sepLoop = { src, gain };
+    }
     separateOff() {
       const sep = this.sep;
       if (!sep) return;
+      this.sepAlone(null); if (this.layers['@sep']) { this.setLayer('@sep', null); delete this.layers['@sep']; }
       this.sep = null;
       sep.unit.stop();
       if (sep.merger) sep.merger.disconnect();
@@ -1373,7 +1382,7 @@
     setLayer(stem, buffer, sec = FADE.join) {
       const was = this.layers[stem]; if (!was && !buffer) return;
       let l = was;
-      if (!l) { l = this.layers[stem] = { buffer: null, song: null, src: null, gain: this.ctx.createGain() }; l.gain.gain.value = 0; l.gain.connect(this.nodes[stem].input); }
+      if (!l) { l = this.layers[stem] = { buffer: null, song: null, src: null, gain: this.ctx.createGain(), early: 0 }; l.gain.gain.value = 0; if (stem === '@sep') { l.early = SSLiveSeparator.DELAY_S; l.gain.gain.value = 1; l.gain.connect(this.sep.unit.input); } else l.gain.connect(this.nodes[stem].input); }
       this._stopLayer(l, sec); l.buffer = buffer; l.song = buffer ? this.song : null;
       if (buffer && this.playing) this._startLayer(l, sec * 0.35);
     }
@@ -1396,7 +1405,7 @@
     }
     _startLayer(l, up = 0) {
       if (!l.buffer || l.song !== this.song) return;
-      const t = Math.max(this.startedAt, this.ctx.currentTime + 0.03), at = this.offset + (t - this.startedAt);
+      const t = Math.max(this.startedAt, this.ctx.currentTime + 0.03), at = this.offset + (t - this.startedAt) + l.early;
       if (l.buffer.parts) return this._startParts(l, t, at, up);
       if (at >= l.buffer.duration) return;
       l.src = this._voice(l.buffer, l.gain, t, at, up);

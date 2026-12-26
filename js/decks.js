@@ -9,6 +9,8 @@
 //   { deck: k, stems } { deck: k, next: true } { deck: k, clear: true }      other stems, another song, nothing
 //   { deck: k, bring: true | false }                   in for 16 bars from the next bar on, or out there
 //   { deck: k, paint: [bar, bars, on] } { deck: k, shift: bars } { deck: k, gain: 0..1.5 } { deck: k, duck: on }
+//   { lane: stem, paint: [bar, bars, on] } { record: on } { back: true } { wipe: true }      the arrangement (layers.js): which layer of a
+//                                                      stem is heard in which bar, the song's or the separator's
 //   { save: name, set: true } { replay: id } { rename: id, name } { remove: id }     set: the DJ's mix instead (host.set)
 //
 // A deck holds one clip at a time: { name, title, stems, move, cells, gain, duck }; cells: one character a bar of the song,
@@ -36,10 +38,11 @@
 //   play(name)       load a song and start it      set() / playSet(x)   what the DJ plays, as something playSet takes, or null
 //   lacks()          (may be missing) why nothing can be played on the decks, or ''; again() once it can
 //   fresh()          (may be missing) off only because nobody has opened the screen yet
-//   read(), write(x) what is kept: { on, auto, remixes }              changed()
+//   layers           (may be missing) layers.js Layers; with it separator: { begin(), now(), set(x) }: turn the separator on, what it hears (JSON), hear that
+//   read(), write(x) what is kept: { on, auto, record, remixes }              changed()
 (function () {
   'use strict';
-  const node = typeof module !== 'undefined' && module.exports, SC = node ? require('./djscout.js') : window.SSDJScout, M = node ? require('./djmix.js') : window.SSDJMix, T = node ? require('./djmatch.js') : window.SSDJMatch;
+  const node = typeof module !== 'undefined' && module.exports, SC = node ? require('./djscout.js') : window.SSDJScout, M = node ? require('./djmix.js') : window.SSDJMix, T = node ? require('./djmatch.js') : window.SSDJMatch, L = node ? require('./layers.js') : window.SSLayers;
   const TICK_MS = 40, BRING = 16, MAX_REMIXES = 200, MATCHES = 12, LEAD_S = 0.02, IN_MS = 120, OUT_MS = 450, TOOK_S = 12, ALL = M.STEMS.length;
   const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v)), KEYS = ['C', 'C#', 'D', 'Eb', 'E', 'F', 'F#', 'G', 'Ab', 'A', 'Bb', 'B'];
   // Why it goes, in words.
@@ -59,6 +62,7 @@
       this.decks = [empty(), empty()]; this.run = 0; this.jobs = Promise.resolve();
       this.used = []; this.lib = 0; this.remix = null; this.replaying = null; this._heard = [null, null]; this._ducked = '';
       this.deep = {}; this.compared = 0; this.want = [[], []]; this.note = ''; this.wish = [null, null]; this.list = []; this.took = TOOK_S;       // asked for before it can be done; what is to be made; how long that takes
+      this.arr = host.layers ? new L.Arrangement({ layers: host.layers, begin: () => host.separator.begin(), changed: (lanes) => { if (lanes) this.remix = null; host.changed(); } }) : null; if (this.arr) this.arr.record = kept.record !== false;
       const t = setInterval(() => { try { this._tick(); } catch (e) { console.error('decks', e); } }, TICK_MS); if (t.unref) t.unref();
     }
 
@@ -68,7 +72,7 @@
         fresh: !!this.host.fresh && this.host.fresh(), on: this.on, auto: this.auto, state: this.state, why: this.why, note: this.note, song: s && { name: s.name, title: s.title }, offset: (s && s.offset) || 0, piece: !!(s && s.piece),
         beat: n ? { P: n.P, edge: n.edge, bars: this.info.n, at: n.at || null } : null, wave: this.wave, length: this.info ? this.info.frames / this.info.rate : 0, key: this.info ? keyName(this.info.key) : null, camelot: this.info ? T.camelot(this.info.key) : null,
         decks: this.decks.map((d, k) => ({ state: d.state, name: d.name, title: d.title, stems: d.stems, cells: d.cells, move: d.move, gain: d.gain, duck: d.duck, why: d.why, busyWith: d.busyWith || null, want: this.want[k], raw: !!d.name && this._raw(d.name), say: d.say, error: d.error, wave: d.wave, heard: !!this._heard[k], matches: d.matches || [] })),
-        remixes: this.remixes.map(({ id, name, kind, at, song, what }) => ({ id, name, kind, at, song: song && song.title, what })), remix: this.remix, replaying: this.replaying && this.replaying.id, canSave: !(s && s.piece) && this._clips().some((c) => c.length), set: !!(this.host.set && this.host.set()), lib: this.lib,
+        remixes: this.remixes.map(({ id, name, kind, at, song, what }) => ({ id, name, kind, at, song: song && song.title, what })), remix: this.remix, replaying: this.replaying && this.replaying.id, arr: this.arr && this.state === 'ready' ? this.arr.view() : null, canSave: !(s && s.piece) && (this._clips().some((c) => c.length) || (!!this.arr && this.arr.any())), set: !!(this.host.set && this.host.set()), lib: this.lib,
       };
     }
     // For the playlist: every song with its tempo and key, and how well it goes with the one that plays (0..1, or null).
@@ -93,6 +97,7 @@
       if (m.rename && m.name) { const r = this.remixes.find((x) => x.id === m.rename); if (r) { r.name = String(m.name).slice(0, 80); this._keep(); } }
       if (m.hint && this.host.hint && this._raw(String(m.hint))) { this.host.hint(String(m.hint)); return; }
       if (m.open) await this._open(String(m.open));
+      if (this.arr) { if (m.lane && Array.isArray(m.paint)) this.arr.paint(m.lane, m.paint[0], m.paint[1], !!m.paint[2]); if (typeof m.record === 'boolean') { this.arr.record = m.record; this._keep(); } if (m.back) this.arr.back(); if (m.wipe) this.arr.wipe(); }
       const k = m.deck, d = this.decks[k], list = (x) => (Array.isArray(x) ? M.STEMS.filter((s) => x.includes(s)) : null);
       if (d && m.want) this.want[k] = list(m.want) || [];
       if (d && d.name && !m.from && m.stems && m.stems.length) this.want[k] = list(m.stems);
@@ -154,12 +159,13 @@
       let lo = 0, hi = n; while (hi - lo > 1) { const q = (lo + hi) >> 1; if (a[q] <= at) lo = q; else hi = q; }
       return lo + (at - a[lo]) / (a[lo + 1] - a[lo]);
     }
-    _forget() { this.song = null; this.info = null; this.wave = null; this.state = 'idle'; this.why = ''; this.run++; this.lib++; }
+    _forget() { if (this.arr) this.arr.clear(); this.song = null; this.info = null; this.wave = null; this.state = 'idle'; this.why = ''; this.run++; this.lib++; }
     // Nothing of another song is to be heard any more.
     _drop(over) { this.decks.forEach((d, k) => { if (d.sound) this.host.arm(k, null, over); if (!this.wish[k]) this.decks[k] = empty(); this._heard[k] = null; }); this._duck([]); }
     _duck(stems) { const s = stems.join(); if (s !== this._ducked) { this._ducked = s; this.host.duck(stems); } }
 
     _tick() {
+      if (this.arr) this._lanes();
       if (!this.on) return;
       const n = this.host.now(), id = n.id || n.song;
       if (this.stale && this.state === 'ready' && !this.replaying && Date.now() - this.compared > (Object.keys(this.deep).length < 20 ? 15000 : 120000)) this._again();
@@ -190,6 +196,11 @@
       if (news) this.host.changed();
     }
 
+    // The stems of the song itself, or the separator's.
+    _lanes() {
+      const n = this.host.now(), here = this.on && this.state === 'ready' && this.info.beat && (n.id || n.song) === this.song.id, bar = here ? this._bar(n.position) : 0;
+      if (here || this.arr.ran || this.arr.over.size) this.arr.tick({ bar, secs: here ? 4 * this.info.beat.P : 2, playing: !!here && n.playing, position: n.position, t: Date.now() / 1000 });
+    }
     async _begin({ song: name, id, offset, mix }) {
       const run = ++this.run, still = () => run === this.run && this.on;
       this.song = { name, id: id || name, title: name.replace(/\.wav$/i, ''), offset: offset || 0, piece: !!id && id !== name, mix: !!mix }; this.info = null; this.deep = {}; this.wave = null; this.state = 'look'; this.why = ''; this.lib++;
@@ -203,6 +214,7 @@
         if (this.host.busy() && !r && !asked) return say('wait', 'The PC is busy with splitting or preparing a mix. Stems are picked when that is done; drag a song onto a stem to have it right away.');
         const x = await this.host.look(this.song.id); if (!still()) return;
         this.info = x.info; this.wave = x.wave; this.lib++;
+        if (this.arr && x.info.beat) { const l = r && r.live; this.arr.load(x.info.n, l && l.lanes); if (l && l.hears) this.host.separator.set(l.hears); }
         say('ready', !this._picks() && this.song.mix ? '' : x.info.facts.steady ? '' : 'This song has no steady beat, so nothing is picked for it. Drag any song onto a stem: its beat follows this one as well as possible.');
         if (r) {
           this.replaying = null; this.remix = r.id;
@@ -315,6 +327,8 @@
       this.used = [...this.used.filter((x) => x !== c.name), c.name].slice(-12);
     }
 
+    // Somebody picked a layer of these stems on a card.
+    take(stems, to) { if (this.arr) this.arr.take(stems, to); }
     // The player lost what it had (Pd started again).
     rearm() { this._ducked = ''; this.decks.forEach((d, k) => { this._heard[k] = null; this.host.arm(k, d.sound); }); }
     // From the beginning, with the song that plays.
@@ -326,7 +340,7 @@
 
     /* ---- remixes ---- */
 
-    _keep() { this.host.write({ on: this.on, auto: this.auto, remixes: this.remixes }); }
+    _keep() { this.host.write({ on: this.on, auto: this.auto, record: this.arr ? this.arr.record : undefined, remixes: this.remixes }); }
     _clips() { return this.decks.map((d) => [...d.past, ...(d.state === 'ready' && d.cells.includes('1') ? [clip(d)] : []), ...d.coming]); }
     _save(name, set) {
       const id = Date.now().toString(36) + Math.floor(Math.random() * 1e4).toString(36), at = Date.now(), cut = (s) => s.trim().slice(0, 80);
@@ -334,9 +348,10 @@
         const x = this.host.set && this.host.set(); if (!x) return;
         this.remixes.unshift({ id, at, kind: 'set', name: cut(name) || `DJ mix, ${x.play.length} songs`, what: x.play.join(' / '), set: x });
       } else {
-        const clips = this._clips(); if (!this.song || this.song.piece || !clips.some((c) => c.length)) return;
-        const what = clips.flat().map((c) => `${c.stems.join(', ')} of ${c.title}`).join(' + ');
-        this.remixes.unshift({ id, at, kind: 'decks', name: cut(name) || `${this.song.title} remix`, what, song: { name: this.song.name, title: this.song.title }, clips });
+        const clips = this._clips(), lanes = this.arr && this.arr.any() ? this.arr.view().lanes : null; if (!this.song || this.song.piece || (!lanes && !clips.some((c) => c.length))) return;
+        const live = lanes ? { lanes, hears: this.host.separator.now() } : undefined;
+        const what = [...clips.flat().map((c) => `${c.stems.join(', ')} of ${c.title}`), ...(live ? [`live ${L.STEMS.filter((s) => lanes[s].includes('1')).join(', ')}${live.hears.file ? ' of ' + live.hears.file.title : ''}`] : [])].join(' + ');
+        this.remixes.unshift({ id, at, kind: 'decks', name: cut(name) || `${this.song.title} remix`, what, song: { name: this.song.name, title: this.song.title }, clips, live });
         this.remix = id;
       }
       this.remixes.length = Math.min(this.remixes.length, MAX_REMIXES); this._keep();
@@ -348,7 +363,7 @@
       if (gone.length) { this.why = `Not in the library any more: ${gone.map((c) => c.title).join(', ')}`; return; }
       if (!this.on) { this.on = true; this._keep(); }
       // Its first clips are made before it starts, so none comes too late. What plays now goes on until then.
-      const mine = this.replaying = { id, song: r.song.name, clips: r.clips.map((c) => c.map((q) => Object.assign({}, q))), ready: null }, still = () => this.replaying === mine;
+      const mine = this.replaying = { id, song: r.song.name, clips: r.clips.map((c) => c.map((q) => Object.assign({}, q))), live: r.live, ready: null }, still = () => this.replaying === mine;
       this.why = ''; this.host.changed();
       this.jobs = this.jobs.catch(() => {}).then(async () => {
         if (!still()) return;

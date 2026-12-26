@@ -7,7 +7,7 @@
 //   live.now({ id, position, playing })       where the song that plays is; several times a second
 //   live.start({ k, run, name, stems, base, baseId, move, tune, cells, lead })     name on deck k, stems (all six: the whole
 //        song as it is) of it, over `base` (djmash.js look: info). move: where its first bar lies (missing: so that something
-//        is heard from the next bar on that can be reached). run: a number of its own. What deck k played goes on until
+//        is heard from the next bar on that can be reached; everywhere: also before that, as far as the song goes). run: a number of its own. What deck k played goes on until
 //        this is there. lead: seconds that have to be there before the player starts to read
 //   live.cells(k, cells)    live.keep(k, run)  only this run is still played (null: none)      live.free(k)  nothing else is wanted there      live.hint(name)  may be asked for soon
 //
@@ -148,7 +148,7 @@
       if (!Number.isInteger(this.move)) { this.from = Math.max(0, Math.ceil(H.barOf(B, p + (this.here().playing ? this.jump : 0)) - 0.02)); this.move = this.from - Math.round(Math.ceil(H.barOf(G, spot) - 0.1) / fold); }
       const only = stems.length === 1 && stems[0] === 'drums', shift = only ? 0 : Number.isInteger(this.tune) ? this.tune : H.shiftFor(this.base.key, f.key);
       const bars = B.at ? B.at.length - 1 : Math.max(0, Math.floor(H.barOf(B, this.base.frames / this.base.rate))), end = Math.floor(H.barOf(G, song.mix.frames / RATE) / fold) + this.move, first = Math.ceil(H.barOf(G, 0) / fold - 0.05) + this.move;
-      if (!this.bars) this.bars = Array.from({ length: bars }, (_, b) => (b >= Math.max(first, this.from || 0) && b < end ? '1' : '0')).join('');
+      if (!this.bars) this.bars = Array.from({ length: bars }, (_, b) => (b >= Math.max(first, this.everywhere ? 0 : this.from || 0) && b < end ? '1' : '0')).join('');
       // Drums go faster or slower like a record if they need not go far, the rest keeps its pitch.
       const scale = RATE / this.base.rate, add = (st, q, plain) => { if (st.length || !stems.length) this.lanes.push(new Lane(st, q * scale, plain)); };
       if (stems.length) { const d = stems.filter((s) => s === 'drums'), o = stems.filter((s) => s !== 'drums'); if (d.length) add(d, loose || !near ? 1 : r, !loose && near); if (o.length) add(o, Math.pow(2, shift / 12), !loose && !shift && Math.abs(r - 1) < 1e-7); } else add([], Math.pow(2, shift / 12), !loose && !shift && Math.abs(r - 1) < 1e-7);
@@ -221,7 +221,8 @@
   }
 
   class Live {
-    constructor(io) { this.io = io; this.at = { id: null, position: 0, playing: false, t: 0 }; this.songs = new Map(); this.runs = [[], []]; this.kept = [null, null]; const t = setInterval(() => { for (const r of this.runs.flat()) try { r.step(); } catch (e) { r.fail(e); } }, TICK_MS); if (t.unref) t.unref(); }
+    constructor(io) { this.io = io; this.at = { id: null, position: 0, playing: false, t: 0 }; this.songs = new Map(); this.runs = [[], [], []]; this.kept = [null, null, null];      // the third: the file that Live separate takes apart (layers.js)
+      const t = setInterval(() => { for (const r of this.runs.flat()) try { r.step(); } catch (e) { r.fail(e); } }, TICK_MS); if (t.unref) t.unref(); }
     now(n) { this.at = Object.assign({ t: clock() }, n); }
     song(name) {
       let s = this.songs.get(name); if (s) this.songs.delete(name); else { s = new Song(this.io, name); s.open().catch(() => { if (this.songs.get(name) === s) this.songs.delete(name); }); }

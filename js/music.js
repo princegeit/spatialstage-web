@@ -74,7 +74,7 @@
     const live = (op, ...x) => { if (op === 'hint') up(); if (worker) worker.postMessage({ op, x }); if (op === 'keep') for (const [n, r] of runs) if (r.k === x[0] && (x[1] === null || (n !== x[1] && r.ready))) { runs.delete(n); if (!r.ready) r.no(new Error('given up')); } };
     // A second of it is enough to begin with: what comes later is put behind it on the sample.
     const start = (k, o, on) => { const run = ++count; for (const [n, r] of runs) if (r.k === k && !r.ready) { runs.delete(n); r.no(new Error('given up')); } return new Promise((ok, no) => { runs.set(run, Object.assign({ k, ok, no }, on)); on.run(run); up().postMessage({ op: 'start', x: [Object.assign({ k, run, lead: 1.2 }, o)] }); }); };
-    return { list, pick, again, remove, start, live, active: () => runs.size > 0, waits: (run) => runs.has(run), file, has: (name) => String(name).startsWith('music:'), find: (name) => { const s = byName.get(name); return s ? { name: s.name, title: s.title, folder: s.folder } : null; }, open };
+    return { list, pick, again, remove, read, start, live, active: () => runs.size > 0, waits: (run) => runs.has(run), file, has: (name) => String(name).startsWith('music:'), find: (name) => { const s = byName.get(name); return s ? { name: s.name, title: s.title, folder: s.folder } : null; }, open };
   }
   window.SSMusic = { create };
 })();
