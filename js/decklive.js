@@ -8,7 +8,7 @@
 //   live.start({ k, run, name, stems, base, baseId, move, tune, cells, lead })     name on deck k, stems (all six: the whole
 //        song as it is) of it, over `base` (djmash.js look: info). move: where its first bar lies (missing: so that something
 //        is heard from the next bar on that can be reached; everywhere: also before that, as far as the song goes). run: a number of its own. What deck k played goes on until
-//        this is there. lead: seconds that have to be there before the player starts to read
+//        this is there. after: not before that bar of the base; what comes before it is made only once the song has been there. lead: seconds that have to be there before the player starts to read
 //   live.cells(k, cells)    live.keep(k, run)  only this run is still played (null: none)      live.free(k)  nothing else is wanted there      live.hint(name)  may be asked for soon
 //
 //   io.load(name)            async: { rate, frames, read(channel 0|1, from, n, out) }, all of the song
@@ -17,8 +17,9 @@
 //   io.kept(name, value)     async: what is known of a song (JSON); value: keep it
 //   io.sound(k, run, at, [L, R])   of what the deck plays, from sample `at` of the song under it on. Neighbours overlap by
 //                            HOP samples, in which one goes down as the other comes up: they are to be added.   io.clear(k, run)   begin anew: nothing of it counts
-//   io.tell(k, run, m)       { ready: { move, cells, shift, change, loose, stems, whole } }: there is enough to start with
-//                            { join: true }: again, after a jump in the song   { say }   { wave }   { error }
+//   io.tell(k, run, m)       { ready: { move, cells, shift, change, loose, stems, whole, from } }: there is enough to start with, from the
+//                            second `from` of the song under it on   { from: null }: after a jump, or with too little time, there is none
+//                            { join: true, from }: there is again   { say }   { wave }   { error }
 (function () {
   'use strict';
   const worker = typeof window === 'undefined' && typeof importScripts === 'function', node = !worker && typeof module !== 'undefined' && module.exports;
@@ -130,6 +131,8 @@
     constructor(live, o) { Object.assign(this, o); this.live = live; this.have = []; this.lanes = []; this.flight = 0; this.ready = false; this.off = false; this.turn = 0; this.given = { move: o.move, bars: o.bars }; this.jump = 2.5; }
     tell(m) { if (!this.off) this.live.io.tell(this.k, this.run, m); }
     say(text) { if (text !== this.said) { this.said = text; this.tell({ say: text }); } }
+    // Sound of deck k from this moment (s) on: before the bar `after`, only once the song was there.
+    held(p) { if (!this.afterAt || this.reached) return p; if (p >= this.afterAt - 0.05) { this.reached = true; return p; } return this.afterAt; }
     here() { const n = this.live.at; return n.id === this.baseId ? { p: n.position + (n.playing ? Math.min(1, clock() - n.t) : 0), playing: n.playing } : { p: 0, playing: false }; }
     async begin() {
       const io = this.live.io, song = this.song = this.live.song(this.name); this.say('Opening it…'); await song.open(); if (this.off) return;
@@ -145,15 +148,16 @@
     arrange(stems, whole, f, spot) {
       const song = this.song; this.lanes = []; this.split = stems; this.slow = clock() + SLOW_S; if (!stems.length) this.jump = 0.5; const B = this.base.beat, G = this.G = f.beat, { r, f: fold } = H.nearest(B, G); this.fold = fold; const loose = !!(B.at || G.at), near = Math.abs(Math.log(r)) <= Math.log(1 + H.MAX_STRETCH);
       const { p } = this.here();
-      if (!Number.isInteger(this.move)) { this.from = Math.max(0, Math.ceil(H.barOf(B, p + (this.here().playing ? this.jump : 0)) - 0.02)); this.move = this.from - Math.round(Math.ceil(H.barOf(G, spot) - 0.1) / fold); }
+      if (!Number.isInteger(this.move)) { this.from = Math.max(0, Math.ceil(H.barOf(B, p + (this.here().playing ? this.jump : 0)) - 0.02), Number.isInteger(this.after) ? this.after : 0); this.move = this.from - Math.round(Math.ceil(H.barOf(G, spot) - 0.1) / fold); }
       const only = stems.length === 1 && stems[0] === 'drums', shift = only ? 0 : Number.isInteger(this.tune) ? this.tune : H.shiftFor(this.base.key, f.key);
       const bars = B.at ? B.at.length - 1 : Math.max(0, Math.floor(H.barOf(B, this.base.frames / this.base.rate))), end = Math.floor(H.barOf(G, song.mix.frames / RATE) / fold) + this.move, first = Math.ceil(H.barOf(G, 0) / fold - 0.05) + this.move;
+      if (Number.isInteger(this.after) && this.everywhere) this.afterAt = Math.max(0, H.barTime(B, Math.max(first, this.after)));
       if (!this.bars) this.bars = Array.from({ length: bars }, (_, b) => (b >= Math.max(first, this.everywhere ? 0 : this.from || 0) && b < end ? '1' : '0')).join('');
       // Drums go faster or slower like a record if they need not go far, the rest keeps its pitch.
       const scale = RATE / this.base.rate, add = (st, q, plain) => { if (st.length || !stems.length) this.lanes.push(new Lane(st, q * scale, plain)); };
       if (stems.length) { const d = stems.filter((s) => s === 'drums'), o = stems.filter((s) => s !== 'drums'); if (d.length) add(d, loose || !near ? 1 : r, !loose && near); if (o.length) add(o, Math.pow(2, shift / 12), !loose && !shift && Math.abs(r - 1) < 1e-7); } else add([], Math.pow(2, shift / 12), !loose && !shift && Math.abs(r - 1) < 1e-7);
       this.gain = Math.min(Math.max(0.5, Math.min(2, this.base.rms / (f.rms || 1))), 0.98 / (f.peak || 1));
-      this.result = { move: this.move, cells: this.bars, shift, change: r - 1, loose, stems: stems.length ? stems : M.STEMS.slice(), whole };
+      this.result = { move: this.move, cells: this.bars, shift, change: r - 1, loose, stems: stems.length ? stems : M.STEMS.slice(), whole, first, last: end };
       this.say(stems.length ? `Taking out the ${stems.map((s) => NAMES[s]).join(' and ')}…` : 'Bringing it in…');
     }
     // Seconds into its song at a sample of the song under it.
@@ -168,7 +172,7 @@
     step() {
       if (this.off || !this.result) return; const R = this.base.rate, { p, playing } = this.here(), now = clock();
       const jumped = this.p !== undefined && Math.abs(p - this.p - (playing && this.playing ? now - this.t : 0)) > 0.4; this.p = p; this.t = now; this.playing = playing;
-      const need = this.next(p); if (need === null || (this.ready && need > p + AHEAD_S)) return;
+      const need = this.next(this.held(p)); if (need === null || (this.ready && need > p + AHEAD_S)) return;
       if (!this.ready && this.split.length && now > this.slow && this.start / R < need + 1) this.giveUp();
       const limit = this.limit(), over = (t) => { const s = this.have.find(([a, b]) => t * R >= a - HOP && t * R < b - HOP); return s ? { end: s[1] / R, whole: s[1] >= limit } : null; };
       let c = over(need); const going = this.at !== undefined && this.at / R >= need - 1 && this.start / R <= need + this.jump + 1 && (!c || Math.abs(this.at / R - c.end) < 0.1);
@@ -178,9 +182,9 @@
       // From where on there is something, or will be.
       const from = c || this.at === undefined ? need : Math.max(need, this.start / R); c = over(from); const ahead = c ? c.end - Math.max(from, p) : 0;
       // The player reads that much ahead. What was not there by then it plays as silence, until it is told to look again.
-      if (this.ready && !this.thin && from < p + this.lead * 0.85 && (!c || (!c.whole && c.end < p + this.lead * 0.85))) { this.thin = now; if (!jumped) this.jump = Math.min(10, this.jump * 1.3); }
+      if (this.ready && !this.thin && from < p + this.lead * 0.85 && (!c || (!c.whole && c.end < p + this.lead * 0.85))) { this.thin = now; this.tell({ from: null }); if (!jumped) this.jump = Math.min(10, this.jump * 1.3); }
       if (c && (c.whole || ahead >= this.lead)) {
-        if (!this.ready) { this.ready = true; this.said = ''; this.tell({ ready: this.result }); this.live.wave(this); } else if (this.thin) { this.thin = 0; this.say(''); this.tell({ join: true }); }
+        if (!this.ready) { this.ready = true; this.said = ''; this.tell({ ready: Object.assign(this.result, { from }) }); this.live.wave(this); } else if (this.thin) { this.thin = 0; this.say(''); this.tell({ join: true, from }); }
       } else if (this.thin && now - this.thin > 5) this.say('The PC is busy with something else: a moment…');
     }
     // It is not ready by now, as the PC has no time for it: better all of it than nothing.
@@ -221,20 +225,24 @@
   }
 
   class Live {
-    constructor(io) { this.io = io; this.at = { id: null, position: 0, playing: false, t: 0 }; this.songs = new Map(); this.runs = [[], [], []]; this.kept = [null, null, null];      // the third: the file that Live separate takes apart (layers.js)
-      const t = setInterval(() => { for (const r of this.runs.flat()) try { r.step(); } catch (e) { r.fail(e); } }, TICK_MS); if (t.unref) t.unref(); }
+    constructor(io) { this.io = io; this.at = { id: null, position: 0, playing: false, t: 0 }; this.songs = new Map(); this.runs = {}; this.kept = {};      // by deck: any number or name
+     
+      const t = setInterval(() => { for (const r of this.all()) try { r.step(); } catch (e) { r.fail(e); } }, TICK_MS); if (t.unref) t.unref(); }
+    all() { return Object.values(this.runs).flat(); }
+    of(k) { return this.runs[k] || []; }
+    put(k, l) { l = l.filter((r) => !r.off); if (l.length) this.runs[k] = l; else delete this.runs[k]; }
     now(n) { this.at = Object.assign({ t: clock() }, n); }
     song(name) {
       let s = this.songs.get(name); if (s) this.songs.delete(name); else { s = new Song(this.io, name); s.open().catch(() => { if (this.songs.get(name) === s) this.songs.delete(name); }); }
-      this.songs.set(name, s); const used = new Set(this.runs.flat().map((r) => r.name)); for (const n of [...this.songs.keys()].slice(0, -3)) if (!used.has(n)) { const m = this.songs.get(n).mix; this.songs.delete(n); if (m && m.close) m.close(); } return s;
+      this.songs.set(name, s); const used = new Set(this.all().map((r) => r.name)); for (const n of [...this.songs.keys()].slice(0, -3)) if (!used.has(n)) { const m = this.songs.get(n).mix; this.songs.delete(n); if (m && m.close) m.close(); } return s;
     }
     // Only what plays goes on there, not what is being prepared.
-    free(k) { for (const r of this.runs[k]) if (r.run !== this.kept[k]) r.off = true; this.runs[k] = this.runs[k].filter((r) => !r.off); }
-    start(o) { this.free(o.k); const l = this.runs[o.k]; const r = new Run(this, Object.assign({}, o, { bars: o.cells || '' })); this.runs[o.k] = [...l, r]; r.begin().catch((e) => r.fail(e)); }
-    hurry(run) { return this.runs.flat().some((r) => r !== run && !r.ready && !r.off); }
-    cells(k, cells) { for (const r of this.runs[k]) if (r.ready) r.bars = cells; }
-    keep(k, run) { this.kept[k] = run; for (const r of this.runs[k]) if (run === null || (r.run !== run && r.ready)) r.off = true; this.runs[k] = this.runs[k].filter((r) => !r.off); }
-    busy() { return this.runs.some((l) => l.length); }
+    free(k) { const l = this.of(k); for (const r of l) if (r.run !== this.kept[k]) r.off = true; this.put(k, l); }
+    start(o) { this.free(o.k); const l = this.of(o.k); const r = new Run(this, Object.assign({}, o, { bars: o.cells || '' })); this.put(o.k, [...l, r]); r.begin().catch((e) => r.fail(e)); }
+    hurry(run) { return this.all().some((r) => r !== run && !r.ready && !r.off); }
+    cells(k, cells) { for (const r of this.of(k)) if (r.ready) r.bars = cells; }
+    keep(k, run) { if (run === null) delete this.kept[k]; else this.kept[k] = run; const l = this.of(k); for (const r of l) if (run === null || (r.run !== run && r.ready)) r.off = true; this.put(k, l); }
+    busy() { return this.all().length > 0; }
     async hint(name) { if (this.hurry(null)) return; try { const s = this.song(name); await s.know(!(await this.io.cannot())); } catch (e) { /* it will be said when it is asked for */ } }
     // What its waveform looks like along the song under it: that of all of it.
     async wave(run) {

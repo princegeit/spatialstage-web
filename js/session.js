@@ -1,0 +1,471 @@
+// The session and its arrangement: every stem has slots with sources in them, of which one plays; and a timeline along
+// the song that says which source plays in which bars. What nobody chose is the song's own stem. One file for both rigs, as
+// dj.js is; the screen is sessionui.js, the sound of a song's stem comes from djmash.js and decklive.js.
+//
+//   const session = new SSSession.Session(host);   session.view()   session.handle(message)
+//
+// A source: { id, kind, title, gain, ... }
+//   song                         the song's own stem: the first slot of every stem the song has (id 'song')
+//   clip   name, part            a stem of another song (part 'all': all of it), in tempo and key, over and over. Never refused
+//   live   source, file          out of the live separator, which hears one thing at a time (vocals, drums, bass, other)
+//   inst   inst                  an instrument          dev  device, label    a sound input          link  url    online audio
+//
+// Messages:
+//   { drop: { stem | scene, slot, bar, src } }     into a slot (the first free one if that is none); bar: onto the timeline, too
+//   { press: { stem, id } }  { start: { stem, id } }     start it, or stop it if it plays: then the song's own is back, and of
+//                                                  that nothing. From the next `quant` on (0: at once, or 0.25, 1, 4, 8 bars)
+//   { scene: i }  { quant }  { out: { stem, id } }  { gain: { stem, id, gain } }  { back: true }  { record: on }
+//   { clip: { stem, id, from, bars } }  { cut: { stem, id } }  { pick: { stem, how: 'start' | 'add' | 'next', bar } }  { undo: true }
+//   { live: { on, source, file, device } }        the separator on all four stems, or off
+//   { save: name, set }  { replay: id }  { rename: id, name }  { remove: id }  { open: name }  { hint: name }
+//
+// Somebody's own choice holds until back(); the other stems go on with the timeline. What was played by hand is remembered and
+// goes into a saved remix; with `record` on it is written on the timeline. Slots and timeline are kept for every song.
+//
+// `host`: songs() now() facts(name) tempo(name) look(id) raw(name) find(name) compare(id, names) hint(name) open(name) play(name)
+//         busy() lacks() set() playSet(x) read() write(x) changed()     as they always were (server.js, app.js)
+//   stems()                 [{ stem, input, part }] that are on the stage          layers     layers.js Layers
+//   voices                  how many clips can sound or stand ready at once        settle     ms from arm() until it can be heard
+//   render({ base, from, stems, move, tune, after }, say)     async: { move, shift, change, loose, stems, first, last, on, sound, wave } of a split song
+//   live(the same, say)     async: of a song that is not split, made while it plays; whole: why it is all of it
+//   arm(v, sound, stem, over)   voice v plays that along with the song on that stem, silently at first; null: nothing
+//   armedAt(v)              when it was given that, null: not yet (missing: at once)
+//   level(v, gain, ms)      drop(take)   its sound is not needed any more
+//   ext                     sources.js Sources: what is not a clip (live, inst, dev, link)
+(function () {
+  'use strict';
+  const node = typeof module !== 'undefined' && module.exports, SC = node ? require('./djscout.js') : window.SSDJScout, M = node ? require('./djmix.js') : window.SSDJMix, T = node ? require('./djmatch.js') : window.SSDJMatch;
+  const TICK_MS = 20, LEAD_S = 0.02, IN_MS = 90, OUT_MS = 90, SOON_S = 12, ROWS = 6, MAX_SLOTS = 24, CLIP = 16, MAX_REMIXES = 200, MAX_SETS = 300, MOST = 40, ALL = M.STEMS.length;
+  const KIT = ['kick', 'snare', 'toms', 'hihat', 'ride', 'crash'], SPLIT = ['vocals', 'drums', 'bass', 'other'], QUANTS = [0, 0.25, 1, 4, 8], FIXED = new Set(['song', 'none']);
+  const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v)), KEYS = ['C', 'C#', 'D', 'Eb', 'E', 'F', 'F#', 'G', 'Ab', 'A', 'Bb', 'B'], cut = (s, n) => String(s || '').trim().slice(0, n);
+  const NEAR = 0.12, tempoWord = (c) => (Math.abs(c) < 0.004 ? 'same tempo' : `tempo changed by ${Math.max(1, Math.round(Math.abs(c) * 100))}%`), tuneWord = (t) => (t ? [`key moved by ${Math.abs(t) === 1 ? 'a semitone' : 'two semitones'}`] : []);
+  const partWords = (p) => (p ? [...(p.notes === null || p.notes === undefined ? [] : [p.notes >= 0.6 ? 'the notes go together well' : p.notes >= 0.35 ? 'the notes go together' : 'the notes may rub']), ...(p.chords !== null && p.chords >= 0.5 ? ['the chords change alike'] : []), ...(p.form >= 0.5 ? ['new parts start together'] : [])] : []);
+  const keyName = (k) => (k && k.confidence >= 0.1 ? KEYS[k.root] + (k.minor ? 'm' : '') : null);
+  let count = 0; const newId = () => Date.now().toString(36) + (++count).toString(36) + Math.floor(Math.random() * 1296).toString(36);
+  const plain = (x) => JSON.parse(JSON.stringify(x, (k, v) => (k[0] === '_' ? undefined : v)));
+  const track = () => ({ slots: [], clips: [], hand: null, next: null, cur: { id: 'song' }, turn: 0, log: [] });
+
+  // Clips never lie over each other: these bars are made free, and what is left of the others stays where it was.
+  function carve(clips, from, bars, but) {
+    const end = from + bars, out = [];
+    for (const c of clips) {
+      if (c === but) continue; const e = c.from + c.bars; if (e <= from || c.from >= end) { out.push(c); continue; }
+      if (c.from < from) out.push(Object.assign({}, c, { bars: from - c.from })); if (e > end) out.push(Object.assign({}, c, { id: c.from < from ? newId() : c.id, from: end, bars: e - end }));
+    }
+    return out;
+  }
+
+  // How loud a sound is, a byte for every `step` samples: added to `out`, whose first value is that of sample 0.
+  const PEAK_RATE = 30;
+  function peaks(out, at, L, R, n, step) { for (let i = 0; i < n; i += 5) { const v = Math.min(255, (Math.abs(L[i]) + Math.abs(R[i])) * 127), k = Math.floor((at + i) / step); if (v > out[k]) out[k] = v; } }
+  const same = (a, b) => ['kind', 'name', 'part', 'source', 'inst', 'device', 'pair', 'url'].every((k) => a[k] === b[k]) && JSON.stringify(a.file) === JSON.stringify(b.file);
+  const sameLive = (a, b) => a.source === b.source && (a.source !== 'file' || (a.file && b.file && a.file.name === b.file.name)) && (a.source !== 'device' || a.device === b.device);
+  const liveTitle = (d) => (d.source === 'file' ? (d.file && d.file.title) || 'A song' : d.source === 'device' ? d.device || 'Sound input' : d.source === 'online' ? 'Online audio' : 'Browser tab');
+
+  class Session {
+    constructor(host) {
+      this.host = host; const kept = host.read() || {};
+      this.quant = QUANTS.includes(kept.quant) ? kept.quant : 1; this.record = false; this.remixes = Array.isArray(kept.remixes) ? kept.remixes : []; this.sets = kept.sets && typeof kept.sets === 'object' ? kept.sets : {};
+      this.tracks = {}; this.takes = []; this.voices = new Array(host.voices || 8).fill(null); this.jobs = []; this.working = false; this.took = 6;
+      this.song = null; this.info = null; this.wave = null; this.state = 'idle'; this.why = ''; this.note = ''; this.run = 0; this.lib = 0; this.deep = {}; this.compared = 0; this.ranks = {}; this.old = []; this.remix = null; this.replaying = null; this.asked = false;
+      if (this.sets['']) this._put(plain(this.sets['']));
+      const t = setInterval(() => { try { this._tick(); } catch (e) { console.error('session', e); } }, TICK_MS); if (t.unref) t.unref();
+    }
+    _t(s) { return this.tracks[s] || (this.tracks[s] = Object.assign(track(), { cur: { id: this._rest(s) } })); }
+    _stem(s) { return this.host.stems().find((x) => x.stem === s) || null; }
+    _src(s, id) { return FIXED.has(id) ? { id, kind: id, title: this.song ? this.song.title : '', gain: 1 } : this._t(s).slots.find((x) => x && x.id === id) || null; }
+    _rest(s) { const x = this._stem(s); return (x ? x.input : /^input/.test(s)) ? 'none' : 'song'; }       // what a stem plays when nothing was chosen
+
+    view() {
+      const n = this.info && this.info.beat, s = this.song, stems = {};
+      for (const { stem, input } of this.host.stems()) {
+        const t = this._t(stem), shown = (x) => { if (!x) return null; const k = x.kind === 'clip' ? this._of(x) : null, e = x.kind === 'clip' ? {} : this.host.ext.state(stem, x); return { id: x.id, kind: x.kind, title: e.title || x.title, part: x.part, gain: x.gain, wave: (k && k.wave) || null, first: k ? k.first : 0, len: k ? k.len : 0, busy: !!(x._busy || (t.next && t.next.id === x.id && !e.ready && x.kind !== 'clip')), say: x._say || e.say || '', error: x._error || e.error || '', why: x._why || '', via: e.via || '', set: x.kind === 'dev' ? { device: x.device, pair: x.pair } : x.kind === 'live' ? { source: x.source, file: x.file, device: x.device } : x.kind === 'inst' ? { inst: x.inst } : x.kind === 'link' ? { url: x.url } : { name: x.name } }; };
+        stems[stem] = {
+          slots: [...(input ? [] : [{ id: 'song', kind: 'song', title: s ? s.title : '', gain: 1, say: '', error: '', why: '' }]), ...t.slots.map(shown)], hand: t.hand, next: t.next && t.next.id, cur: t.cur.id,
+          clips: t.clips.map((c) => { const k = this._of(c); return { id: c.id, src: c.src, from: c.from, bars: c.bars, wave: (k && k.wave) || null, first: k ? k.first : 0, len: k ? k.len : 0, busy: !!c._busy, error: c._error || '' }; }), pick: this._pick(stem),
+        };
+      }
+      return {
+        state: this.state, why: this.why, note: this.note, song: s && { name: s.name, title: s.title }, offset: (s && s.offset) || 0, piece: !!(s && s.piece),
+        beat: n ? { P: n.P, edge: n.edge, bars: this.info.n, at: n.at || null } : null, wave: this.wave, length: this.info ? this.info.frames / this.info.rate : 0, key: this.info ? keyName(this.info.key) : null, camelot: this.info ? T.camelot(this.info.key) : null,
+        stems, order: this.host.stems().map((x) => x.stem), rows: this._rows(), quant: this.quant, record: this.record, over: Object.values(this.tracks).some((t) => t.hand !== null), canUndo: this.old.length > 0,
+        remixes: this.remixes.map(({ id, name, kind, at, song, what }) => ({ id, name, kind, at, song: song && song.title, what })), remix: this.remix, replaying: this.replaying && this.replaying.id, canSave: !!s && !s.piece && Object.values(this.tracks).some((t) => t.clips.length || t.log.length || t.slots.some(Boolean)), set: !!(this.host.set && this.host.set()), lib: this.lib,
+      };
+    }
+    _rows() { let n = ROWS; for (const { stem, input } of this.host.stems()) n = Math.max(n, this._t(stem).slots.length + (input ? 1 : 2)); return Math.min(n, MAX_SLOTS); }
+    // For the playlist: every song with its tempo and key, and how well it goes with the one that plays (0..1, or null).
+    async library() {
+      const a = (this.song && this.host.facts(this.song.name)) || (this.info && this.info.facts), out = {};
+      for (const s of await this.host.songs()) {
+        const f = this.host.facts(s.name), rough = !(f && (f.steady || f.in || f.out)) && this.host.tempo ? await this.host.tempo(s.name) : null, loose = rough && rough.bpm && rough.confidence >= 0.4 ? { bpm: Math.round(rough.bpm), loose: true } : null; if (!f) { out[s.name] = loose; continue; }
+        const g = f.steady || f.in || f.out, fits = a && a.steady && !s.unsplit && s.name !== this.song.name ? M.STEMS.filter((x) => f.stems[M.STEMS.indexOf(x)] >= 0.2 && SC.over(a, f, [x])) : [];
+        const d = this.song && s.name !== this.song.name && this.deep[s.name], best = d && Object.values(d).sort((p, q) => q.score - p.score)[0], o = best ? best.score : fits.length ? Math.max(...fits.map((x) => SC.over(a, f, [x]).score)) : null;
+        out[s.name] = { bpm: g ? Math.round(600 / g.P) / 10 : loose ? loose.bpm : null, loose: !g && !!loose, key: keyName(f.key), camelot: T.camelot(f.key), how: best ? [`${best.stems.join(', ')}: ${tempoWord(best.change)}`, ...tuneWord(best.tune), ...partWords(best.parts)].join(', ') : '', at: d ? Object.fromEntries(Object.entries(d).map(([k, x]) => [k, (x.at || []).slice(0, 3)])) : undefined, near: !!(a && f.key && SC.keys(a.key, f.key) !== null && SC.keys(a.key, f.key) < 2), fit: o === null ? null : Math.round(clamp(o, 0, 1) * 100) / 100, stems: fits, has: f.stems };
+      }
+      return out;
+    }
+
+    /* ---- what somebody wants ---- */
+
+    async handle(m) {
+      const h = this.host; let did = true;
+      if (m.hint) { if (h.hint && this._raw(String(m.hint))) h.hint(String(m.hint)); return; }
+      if (m.drop) await this._drop(m.drop); else if (m.press) this._press(m.press.stem, m.press.id, true); else if (m.start) this._press(m.start.stem, m.start.id, false);
+      else if (m.scene !== undefined) this._scene(Number(m.scene));
+      else if (m.quant !== undefined) { if (QUANTS.includes(Number(m.quant))) { this.quant = Number(m.quant); this._keep(); } }
+      else if (m.out) this._out(m.out.stem, m.out.id); else if (m.gain) this._gain(m.gain); else if (m.back) this.back();
+      else if (typeof m.record === 'boolean') { if (m.record && !this.record) this._mark(); this.record = m.record; } else if (m.clip) this._clip(m.clip); else if (m.cut) this._cut(m.cut);
+      else if (m.pick) this._take(m.pick); else if (m.undo) this._undo(); else if (m.live && typeof m.live === 'object') await this._live(m.live);
+      else if (m.replay) await this._replay(String(m.replay)); else if (m.save !== undefined) this._save(String(m.save || ''), !!m.set);
+      else if (m.remove) { this.remixes = this.remixes.filter((r) => r.id !== m.remove); if (this.remix === m.remove) this.remix = null; this._keep(); }
+      else if (m.rename && m.name) { const r = this.remixes.find((x) => x.id === m.rename); if (r) { r.name = cut(m.name, 80); this._keep(); } }
+      else if (m.open) await this._open(String(m.open)); else did = false;
+      if (did) h.changed();
+    }
+    _shot() { const o = {}; for (const s in this.tracks) { const t = this.tracks[s]; if (t.slots.some(Boolean) || t.clips.length) o[s] = plain({ slots: t.slots, clips: t.clips }); } return o; }
+    // Before something is changed: so that it can be taken back.
+    _mark() { this.old.push(JSON.stringify(this._shot())); if (this.old.length > MOST) this.old.shift(); this.remix = null; clearTimeout(this._later); this._later = setTimeout(() => this._store(), 600); if (this._later.unref) this._later.unref(); }
+    _put(shot) {
+      for (const s of new Set([...Object.keys(this.tracks), ...Object.keys(shot || {})])) {
+        const t = this._t(s), x = (shot || {})[s] || { slots: [], clips: [] }, was = [...t.slots, ...t.clips].filter(Boolean), old = (o) => { const w = was.find((q) => q.id === o.id); return w && JSON.stringify([w.name, w.place]) === JSON.stringify([o.name, o.place]) ? Object.assign(w, o) : o; };
+        t.slots = (x.slots || []).map((o) => o && old(o)); t.clips = (x.clips || []).map(old); if (t.hand && !this._src(s, t.hand)) t.hand = null; if (t.next && !this._src(s, t.next.id)) t.next = null;
+      }
+    }
+    _undo() { const x = this.old.pop(); if (!x) return; this._put(JSON.parse(x)); this.remix = null; this._store(); }
+    _raw(name) { return !!this.host.raw && this.host.raw(name); }
+    async _find(name) { return (this._raw(name) ? await this.host.find(name) : (await this.host.songs()).find((x) => x.name === name)) || null; }
+
+    // A source as somebody describes it, for this stem; or why it cannot go there.
+    async _made(stem, x) {
+      const o = this._stem(stem); if (!o || !x) return null; const base = { id: newId(), kind: x.kind, title: cut(x.title, 200), gain: 1 };
+      if (x.kind === 'clip') {
+        const s = await this._find(String(x.name)); if (!s) return null; let part = x.part === 'all' || M.STEMS.includes(x.part) ? x.part : o.input ? 'all' : o.part ? 'drums' : stem;
+        if (this._raw(s.name) && (part === 'guitar' || part === 'piano')) part = 'other';          // the live separator does not know these two: they are in its melody
+        return Object.assign(base, { name: s.name, title: s.title, part });
+      }
+      if (x.kind === 'live') return ['tab', 'device', 'file', 'online'].includes(x.source) ? Object.assign(base, { source: x.source, file: x.file && x.file.name ? { name: cut(x.file.name, 400), title: cut(x.file.title, 200) } : undefined, device: x.device === undefined ? undefined : cut(x.device, 200) }) : null;
+      if (x.kind === 'inst') return Object.assign(base, { inst: Math.round(Number(x.inst)) || 1 });
+      if (x.kind === 'dev') return Object.assign(base, { device: cut(x.device, 200), pair: x.pair });
+      if (x.kind === 'link') return Object.assign(base, { url: cut(x.url, 2000) });
+      return null;
+    }
+    _say(text, ms = 9000) { this.note = text; clearTimeout(this._quiet); this._quiet = setTimeout(() => { if (this.note === text) { this.note = ''; this.host.changed(); } }, ms); if (this._quiet.unref) this._quiet.unref(); }
+    // Puts a source into a slot: that one, or where it is already, or the first free one.
+    _into(stem, src, slot) {
+      const t = this._t(stem), o = this._stem(stem), at = Number.isInteger(slot) ? slot - (o.input ? 0 : 1) : -1, had = t.slots.find((x) => x && same(x, src));
+      if (had && (at < 0 || t.slots[at] === had)) return had;
+      let i = at >= 0 && at < MAX_SLOTS ? at : t.slots.findIndex((x) => !x); if (i < 0) i = t.slots.length; while (t.slots.length < i) t.slots.push(null);
+      const was = t.slots[i]; t.slots[i] = src; if (was) this._gone(stem, was, src.id); return src;
+    }
+    // A source is off its slot. What it plays goes on until something else is there; its clips go with it, or are the new one's.
+    _gone(stem, was, now) { const t = this._t(stem); t.clips = now ? t.clips.map((c) => (c.src === was.id ? { id: c.id, src: now, from: c.from, bars: c.bars } : c)) : t.clips.filter((c) => c.src !== was.id); if (t.next && t.next.id === was.id) t.next = null; if (t.hand === was.id) { if (now) { t.next = { id: now }; t.hand = this._rest(stem); } else t.hand = null; } }
+    async _drop(d) {
+      const x = d.src || {}, stems = this.host.stems(); this.asked = true;
+      if (Number.isInteger(d.scene)) {
+        if (d.scene < 1) d.scene = undefined; if (x.kind !== 'clip' || x.part) { const s = stems.find((q) => q.stem === (x.part === 'all' ? '' : x.part)) || stems[0]; return s && this._drop({ stem: s.stem, slot: d.scene, src: x }); }
+        const s = await this._find(String(x.name)); if (!s) return; const f = this.host.facts(s.name), raw = this._raw(s.name), made = [];
+        for (const { stem, input, part } of stems) { if (input || part || (raw && !SPLIT.includes(stem)) || (f && !raw && !(f.stems[M.STEMS.indexOf(stem)] >= 0.04))) continue; made.push([stem, await this._made(stem, { kind: 'clip', name: s.name })]); }
+        let row = d.scene; if (!row) { row = 1; while (made.some(([stem]) => this._t(stem).slots[row - 1])) row++; }
+        this._mark(); for (const [stem, src] of made) if (src) this._into(stem, src, row); return;
+      }
+      let stem = d.stem, slot = d.slot; const o = this._stem(stem); if (!o) return;
+      // The separator makes four stems: what else there is belongs to one of them.
+      if (x.kind === 'live' && !SPLIT.includes(stem)) { const to = o.part ? 'drums' : o.input ? null : 'other'; if (!to || !this._stem(to)) return this._say('The live separator makes vocals, drums, bass and other: drop it on one of these.'); this._say(`The live separator has no ${stem} of its own: it is part of its ${to}, so it went there.`); stem = to; slot = undefined; }
+      const src = await this._made(stem, x); if (!src) return this._say('This cannot be used as a source any more.');
+      this._mark(); const on = this._into(stem, src, slot);
+      if (Number.isFinite(d.bar)) this._lay(stem, on, Math.round(d.bar), CLIP); else if (on.kind === 'clip') this._warm(stem, on);
+      if (on.kind === 'link' || on.kind === 'dev') this.host.ext.prepare(stem, on);
+    }
+    _bars() { return this.info && this.info.beat ? this.info.n : 0; }
+    _lay(stem, src, from, bars, place) { const t = this._t(stem), n = this._bars(); if (!n) return null; from = clamp(from, 0, Math.max(0, n - 1)); bars = clamp(bars, 1, n - from); const c = { id: newId(), src: src.id, from, bars }; if (place) c.place = place; t.clips = [...carve(t.clips, from, bars), c].sort((a, b) => a.from - b.from); return c; }
+    _clip(d) {
+      const t = this._t(d.stem), c = t.clips.find((x) => x.id === d.id), n = this._bars(); if (!c || !n || !Number.isFinite(d.from) || !Number.isFinite(d.bars)) return; const from = clamp(Math.round(d.from), 0, n - 1), bars = clamp(Math.round(d.bars), 1, n - from); if (from === c.from && bars === c.bars) return;
+      this._mark(); const moved = from - c.from, whole = bars === c.bars, next = Object.assign({}, c, { from, bars }); if (whole && moved && c.place) next.place = Object.assign({}, c.place, { move: c.place.move + moved, first: c.place.first === undefined ? undefined : c.place.first + moved });      // moved: the same music at the new place
+      t.clips = [...carve(t.clips, from, bars, c), next].sort((a, b) => a.from - b.from);
+    }
+    _cut(d) { const t = this._t(d.stem); if (!t.clips.some((c) => c.id === d.id)) return; this._mark(); t.clips = t.clips.filter((c) => c.id !== d.id); }
+    _out(stem, id) { const t = this._t(stem), i = t.slots.findIndex((x) => x && x.id === id); if (i < 0) return; this._mark(); const was = t.slots[i]; t.slots[i] = null; while (t.slots.length && !t.slots[t.slots.length - 1]) t.slots.pop(); this._gone(stem, was, null); }
+    _gain({ stem, id, gain }) { const x = this._src(stem, id), g = clamp(Number(gain), 0, 1.5); if (!x || FIXED.has(id) || !Number.isFinite(g)) return; x.gain = g; const c = this._t(stem).cur; if (c.id === id) { if (c.take) this._level(c.take, g, 60); else this.host.ext.gain(stem, x); } clearTimeout(this._later); this._later = setTimeout(() => this._store(), 600); }
+
+    // The separator as a whole, from its own panel: on, it is a source of all four stems and starts there; off, they are the song's again.
+    // soft: turned on at its panel, not started on a stem. Over a song that plays it is only put into the slots; alone it is heard, until a
+    // song starts (_tick).
+    async _live(d) {
+      const four = this.host.stems().filter((x) => SPLIT.includes(x.stem) && (!Array.isArray(d.stems) || d.stems.includes(x.stem))).map((x) => x.stem), is = (s) => { const t = this._t(s), x = this._src(s, t.next ? t.next.id : t.hand || t.cur.id); return x && x.kind === 'live'; };
+      if (d.on === false) { for (const s of four) if (is(s)) this._press(s, 'song', false); return; }
+      const made = []; for (const s of four) { const x = await this._made(s, Object.assign({ kind: 'live', title: liveTitle(d) }, d)); if (x) made.push([s, x]); } if (!made.length) return;
+      const quiet = d.soft && this.host.now().playing;
+      this._mark(); for (const [s, x] of made) { const on = this._into(s, x); if (quiet) continue; this._press(s, on.id, false); if (d.soft) this._t(s).alone = on.id; }
+    }
+    // Something that is on this stem already, from before there were slots, or set up on its own panel: into a slot, and as it is.
+    async adopt(stem, x, on) {
+      const src = await this._made(stem, x); if (!src) return; if (x.gain !== undefined) src.gain = clamp(Number(x.gain) || 0, 0, 1.5); const o = this._into(stem, src), t = this._t(stem); if (on && t.cur.id !== o.id) { t.hand = o.id; t.next = null; this._switch(stem, t, { id: o.id }); } this._later = this._later || setTimeout(() => this._store(), 600); this.host.changed(); return o.id;
+    }
+    // It is another one now, or set otherwise: true if this stem plays something of that kind.
+    edit(stem, kind, x) { const t = this._t(stem), s = this._src(stem, t.cur.id); if (!s || s.kind !== kind) return false; for (const k in x) if (x[k] !== undefined) s[k] = x[k]; this._later = this._later || setTimeout(() => this._store(), 600); this.host.changed(); return true; }
+    // What this stem plays of that kind was stopped somewhere else.
+    ended(stem, kind) { const t = this._t(stem), x = this._src(stem, t.cur.id); if (!x || x.kind !== kind) return; t.hand = t.next = null; this._switch(stem, t, { id: this._rest(stem) }); this.host.changed(); }
+    // The separator hears one thing at a time: a stem that has another one is the song's again before that changes.
+    _alone(stem, x) { for (const s in this.tracks) { const t = this.tracks[s], y = s !== stem && !FIXED.has(t.cur.id) && this._src(s, t.cur.id); if (t.next && s !== stem) { const z = this._src(s, t.next.id); if (z && z.kind === 'live' && !sameLive(x, z)) t.next = null; } if (y && y.kind === 'live' && !sameLive(x, y)) { if (t.hand !== null) t.hand = 'song'; this._switch(s, t, { id: 'song' }); } } }
+    _others(x) { return Object.keys(this.tracks).some((s) => { const c = this.tracks[s].cur, y = !FIXED.has(c.id) && this._src(s, c.id); return y && y.kind === 'live' && !sameLive(x, y); }); }
+
+    // toggle: once more on what plays stops it.
+    _press(stem, id, toggle) {
+      const o = this._stem(stem), t = this._t(stem); if (!o || !this._src(stem, id)) return; this.asked = true; t.alone = null; const at = t.next ? t.next.id : t.hand || t.cur.id;
+      if (toggle && at === id) id = id === 'song' || o.input ? 'none' : 'song'; if (id === 'song' && o.input) id = 'none'; const x = this._src(stem, id); x._error = '';
+      if (t.hand === id || (t.hand === null && t.cur.id === id && FIXED.has(id))) { t.hand = id; t.next = null; return; }
+      t.next = { id }; if (x.kind === 'live') this._alone(stem, x); if (!FIXED.has(id) && x.kind !== 'clip') { t.next.told = true; this.host.ext.prepare(stem, x); } this._tick();
+    }
+    _scene(i) { if (!(i >= 0)) return; for (const { stem, input } of this.host.stems()) { if (!i) { if (!input) this._press(stem, 'song', false); continue; } const x = this._t(stem).slots[i - (input ? 0 : 1)]; if (x) this._press(stem, x.id, false); } }
+    back() { for (const t of Object.values(this.tracks)) { t.hand = null; t.next = null; } }
+
+    /* ---- the DJ's recommendation for every stem ---- */
+
+    _picks(stem) { const t = this._t(stem), has = new Set(t.slots.filter(Boolean).map((x) => x.name)); return (this.ranks[stem] || []).filter((x) => !has.has(x.name)); }
+    _pick(stem) {
+      const l = this._picks(stem); if (!l.length) return null; const x = l[this._t(stem).turn % l.length], n = this._bars(); let from = null;
+      if (n) { const t = this._t(stem), now = this.song && this.host.now().playing ? this._bar() : 0, free = (b) => b + 8 <= n && !t.clips.some((c) => b < c.from + c.bars && b + CLIP > c.from), all = (x.at || []).filter(free), want = all.find((b) => b > now + 2) ?? all[0]; from = want ?? null; if (from === null) for (let b = 0; b < n; b += 8) if (free(b) && (from === null || (from <= now + 2 && b > now + 2))) from = b; }
+      return { name: x.name, title: x.title, score: x.score, why: x.why, from, bars: from === null ? 0 : Math.min(CLIP, n - from), more: l.length > 1 };
+    }
+    _take({ stem, how, bar }) {
+      const t = this._t(stem), p = this._pick(stem); if (!this._stem(stem) || !p) return; if (how === 'next') { t.turn++; return; } if (how !== 'add' && how !== 'start') return;
+      this._mark(); const src = this._into(stem, { id: newId(), kind: 'clip', title: p.title, name: p.name, part: stem, gain: 1 }); src._why = p.why; t.turn = 0;
+      if (how === 'start') this._press(stem, src.id, false); else if (Number.isFinite(bar)) this._lay(stem, src, Math.round(bar), CLIP); else this._warm(stem, src);
+    }
+    async _rankAll() {
+      const run = this.run, all = await this.host.songs(); if (run !== this.run || !this.info) return; const a = this.info.facts, who = (t) => String(t || '').split(' - ')[0].toLowerCase(), out = {};
+      for (const stem of M.STEMS) {
+        const l = out[stem] = [], i = M.STEMS.indexOf(stem);
+        for (const s of all) {
+          const f = this.host.facts(s.name); if (!f || s.unsplit || s.name === this.song.name || !(f.stems[i] >= (stem === 'guitar' || stem === 'piano' ? 0.12 : 0.25))) continue; const d = this.deep[s.name], x = d && d[stem]; let o;
+          if (x) { if (x.loose || Math.abs(Math.log(1 + x.change)) > Math.log(1 + NEAR) || (x.parts.notes !== null && x.parts.notes < 0.2)) continue; o = { why: [tempoWord(x.change), ...tuneWord(x.tune), ...partWords(x.parts)], score: x.score, at: x.at }; } else o = SC.over(a, f, [stem]);
+          if (o) l.push({ name: s.name, title: s.title, why: o.why.join(', '), at: o.at || [], score: Math.round(clamp(o.score, 0, 1) * 100) / 100, by: o.score + 0.15 * Math.min(1, f.stems[i]) - (who(s.title) === who(this.song.title) ? 0.1 : 0) });
+        }
+        l.sort((p, q) => q.by - p.by).splice(24);
+      }
+      this.ranks = out; this.host.changed();
+    }
+    // Every song beside this one, bar by bar.
+    async _compare() {
+      const id = this.song.id; this.compared = Date.now(); this.stale = false; if (!this.host.compare) return;
+      try { const names = (await this.host.songs()).filter((s) => !s.unsplit && s.name !== this.song.name).map((s) => s.name), r = await this.host.compare(id, names); if (this.song && this.song.id === id) { this.deep = r || {}; this.lib++; } } catch (e) { console.error('session compare', e.message || e); }
+    }
+    // The host knows more songs than before. deep: one more was listened to bar by bar (all are compared anew in a while).
+    learned(deep) { if (deep) { this.stale = true; return; } this.lib++; if (this.state === 'ready') this._rankAll(); else this.host.changed(); }
+
+    /* ---- the song that plays ---- */
+
+    _bar(at = this.host.now().position) {
+      const b = this.info.beat, a = b.at; if (!a) return (at - b.edge) / (4 * b.P);
+      const n = a.length - 1; if (at < a[0]) return (at - a[0]) / (4 * b.P); if (at >= a[n]) return n + (at - a[n]) / (4 * b.P);
+      let lo = 0, hi = n; while (hi - lo > 1) { const q = (lo + hi) >> 1; if (a[q] <= at) lo = q; else hi = q; }
+      return lo + (at - a[lo]) / (a[lo + 1] - a[lo]);
+    }
+    _secs() { return 4 * this.info.beat.P; }
+    // Another song: what belongs to the one before ends with it. What does not need a song and was started by hand goes on.
+    _leave(n) {
+      this._store(); const same = !!this.song && n.song === this.song.name; this.run++; this.jobs = [];
+      this.voices.forEach((t, v) => { if (t) this.host.arm(v, null, t.stem, true); }); this.voices.fill(null); for (const t of this.takes) this.host.drop(t); this.takes = [];
+      for (const s in this.tracks) {
+        const t = this.tracks[s], id = t.next ? t.next.id : t.hand, x = id && !FIXED.has(id) && this._src(s, id), on = x && (x.kind !== 'clip' || same) ? x : null, cur = !t.cur.take && !FIXED.has(t.cur.id) ? t.cur : { id: this._rest(s) };
+        if (cur !== t.cur) this._mask(s, cur.id); const slots = t.slots.map((o) => (o && (o.kind !== 'clip' || o === on) ? o : null)); while (slots.length && !slots[slots.length - 1]) slots.pop(); if (on) on.place = undefined; this.tracks[s] = Object.assign(track(), { slots, cur, hand: on && on.kind !== 'clip' ? on.id : null, next: on && on.kind === 'clip' ? { id: on.id } : null });
+      }
+      this.song = null; this.info = null; this.wave = null; this.state = 'idle'; this.why = ''; this.deep = {}; this.ranks = {}; this.old = []; this.lib++; this.remix = null; this.asked = false;
+    }
+    _enter(n) {
+      this.song = { name: n.song, id: n.id || n.song, title: n.song.replace(/\.wav$/i, ''), offset: n.offset || 0, piece: !!n.id && n.id !== n.song, mix: !!n.mix };
+      const r = this.replaying && this.replaying.ready && this.replaying.song === n.song ? this.replaying : null, set = r ? r.tracks : !this.song.piece && !this.song.mix ? this.sets[n.song] : null; this.replaying = null;
+      if (set) for (const s in set) { const t = this._t(s), on = t.slots.filter(Boolean), x = plain(set[s]); t.slots = (x.slots || []).slice(0, MAX_SLOTS); t.clips = x.clips || []; for (const o of on) { const i = t.slots.findIndex((q) => q && same(q, o)); if (i >= 0) { for (const c of t.clips) if (c.src === t.slots[i].id) c.src = o.id; if (x.hand === t.slots[i].id) x.hand = o.id; t.slots[i] = o; continue; } const e = t.slots.findIndex((q) => !q); if (e < 0) t.slots.push(o); else t.slots[e] = o; } if (r && x.hand && this._src(s, x.hand)) t.next = { id: x.hand }; }
+      if (r) { this.remix = r.id; this.takes = r.takes; for (const k of this.takes) { const t = this._t(k.stem); k.of = [...t.clips, ...t.slots].find((c) => c && c.id === k.of.id) || k.of; } }
+    }
+    // Kept for the next time this song is opened.
+    _store() {
+      clearTimeout(this._later); this._later = null; const s = this.song || { name: '' }; if (s.piece || s.mix) return; const x = this._shot(), had = this.sets[s.name]; if (JSON.stringify(had || {}) === JSON.stringify(x)) return;
+      delete this.sets[s.name]; if (Object.keys(x).length) this.sets[s.name] = x; const all = Object.keys(this.sets); for (const k of all.slice(0, Math.max(0, all.length - MAX_SETS))) delete this.sets[k]; this._keep();
+    }
+    async _begin() {
+      const run = ++this.run, still = () => run === this.run, name = this.song.name; this.info = null; this.state = 'look'; this.why = ''; this.host.changed();
+      try {
+        const lack = this.host.lacks && this.host.lacks(), say = (state, why) => { this.state = state; this.why = why; this.host.changed(); }; if (lack) return say('no', lack);
+        const all = await this.host.songs(), s = all.find((x) => x.name === name); if (!still()) return; if (s) this.song.title = s.title;
+        if (this.host.busy() && !this._wanted()) return say('wait', 'The PC is busy with splitting or preparing a mix. Recommendations come when that is done.');
+        const x = await this.host.look(this.song.id); if (!still()) return; this.info = x.info; this.wave = x.wave; this.lib++;
+        say('ready', x.info.facts.steady ? '' : 'This song has no steady beat, so nothing is recommended. Any source can be dropped: its beat follows this song as well as possible.');
+        await this._rankAll(); await this._compare(); if (still()) { await this._rankAll(); this.host.changed(); }
+      } catch (e) { if (still()) { this.state = 'no'; this.why = 'Could not look at this song: ' + (e.message || e); this.host.changed(); } }
+    }
+    _wanted() { return this.asked || Object.values(this.tracks).some((t) => t.next || t.clips.length); }
+
+    /* ---- clips: their sound, made before it is needed ---- */
+
+    // `of` is what a sound is made for: a slot (started by hand), or a clip on the timeline. Its place, once it is known: { move,
+    // tune, first, len }: the bars from `first` on, over and over.
+    _of(of) { const k = this.takes.find((t) => t.of === of && t.state === 'ready'); return k || null; }
+    _at(of, bar) { const p = of.place; return !p || !Number.isInteger(p.move) ? null : p.len ? p.move + Math.floor((bar - p.first) / p.len) * p.len : p.move; }
+    _covers(k, bar) { return k.state === 'ready' && bar >= k.first && bar < k.first + k.len; }
+    // A sound that is made while it plays begins at a certain second, and after a jump there is none for a moment (decklive.js).
+    _there(k, t) { const f = k.sound && k.sound.since; return f === undefined || t >= f - 0.02; }
+    // The sound for this bar, if it is there; if not, it is asked for.
+    _need(stem, of, src, bar, first) {
+      const move = this._at(of, Math.floor(bar)), k = this.takes.find((t) => t.of === of && (move === null ? t.move === null : t.move === move)); if (k) { if (first && k.state === 'wait') this._first(k); return k.state === 'ready' ? k : null; }
+      if (of._error) return null; const t = { id: newId(), stem, of, src, move, tune: of.place ? of.place.tune : undefined, state: 'wait', voice: null, raw: this._raw(src.name), after: Math.max(0, Math.ceil(bar - 0.02)) };
+      of._busy = true; this.takes.push(t); if (t.raw) this._make(t); else { this.jobs.push(t); if (first) this._first(t); this._work(); } this.host.changed(); return null;
+    }
+    _first(t) { const i = this.jobs.indexOf(t); if (i > 0) { this.jobs.splice(i, 1); this.jobs.unshift(t); } }
+    async _work() { if (this.working) return; this.working = true; try { for (let t; (t = this.jobs.shift());) if (this.takes.includes(t)) await this._make(t); } finally { this.working = false; } }
+    async _make(t, base = this.song.id) {
+      const { of, src } = t, at = Date.now(), there = () => this.takes.includes(t) || (this.replaying && this.replaying.takes.includes(t)); t.state = 'work';
+      const say = (text) => { if (src._say !== text && there()) { src._say = text; this.host.changed(); } };
+      try {
+        const o = { base, from: src.name, stems: src.part === 'all' ? M.STEMS.slice() : [src.part], move: t.move === null ? undefined : t.move, tune: t.tune, after: t.after }, r = await (t.raw ? this.host.live(o, say) : this.host.render(o, say));
+        if (!t.raw) this.took = clamp(this.took * 0.5 + (Date.now() - at) / 2000, 1.5, 30); Object.assign(t, { sound: r.sound, wave: r.wave, run: r.run });
+        if (!there()) return this.host.drop(t);
+        const first = Math.floor(r.first), len = Math.max(4, Math.ceil((r.last - first) / 4) * 4);
+        if (t.move === null) { t.move = r.move; of.place = { move: r.move, tune: r.shift || 0, first, len }; } else if (!of.place || !of.place.len) of.place = Object.assign({ tune: r.shift || 0 }, of.place, { move: t.move, first, len });
+        const p = of.place; t.first = p.first + (t.move - p.move); t.len = p.len; t.on = r.on || null; t.state = 'ready';
+        src._why = r.whole || [...(r.loose ? ['no steady beat: followed as well as possible'] : []), ...(r.stems && src.part !== 'all' && !r.stems.includes(src.part) ? [`it has no ${src.part}: its ${r.stems.join(', ')}`] : []), tempoWord(r.change), ...tuneWord(r.shift), ...partWords(r.parts)].join(', '); src._error = of._error = '';
+      } catch (e) { this.takes = this.takes.filter((x) => x !== t); if (e.message !== 'given up') { of._error = src._error = cut(e.message || e, 200); for (const x of Object.values(this.tracks)) if (x.next && x.next.id === src.id) x.next = null; } }
+      of._busy = this.takes.some((x) => x.of === of && x.state !== 'ready'); if (src !== of) src._busy = false; src._say = ''; this.host.changed();
+    }
+    // So that it is there when it is started. A song that is not split is only looked at: it is made as it plays.
+    _warm(stem, src) { if (src.kind !== 'clip') return; if (this._raw(src.name)) { if (this.host.hint) this.host.hint(src.name); return; } if (this.state === 'ready' && this.info.beat) this._need(stem, src, src, this._reach()); }
+    _reach() { const n = this.host.now(); return Math.max(0, this._bar(n.position)) + (n.playing ? this.took / this._secs() + 0.5 : 0); }
+    _level(k, gain, ms) { if (k.voice !== null) this.host.level(k.voice, gain, ms); k.level = gain; k.quietAt = gain ? 0 : Date.now() + ms; }
+    // On a voice, silently; true once it can be heard.
+    _arm(k) {
+      if (k.voice === null) {
+        const used = new Set(Object.values(this.tracks).map((t) => t.cur.take).filter(Boolean)); let v = this.voices.indexOf(null);
+        if (v < 0) v = this.voices.findIndex((o) => !used.has(o) && !o.keep && !o.level && Date.now() > (o.quietAt || 0) + 100); if (v < 0) return false; const was = this.voices[v]; if (was) was.voice = null;
+        this.voices[v] = k; k.voice = v; k.level = 0; k.armed = Date.now(); this.host.level(v, 0, 1); this.host.arm(v, k.sound, k.stem);
+      }
+      const at = this.host.armedAt ? this.host.armedAt(k.voice) : k.armed; return at !== null && Date.now() - at >= (this.host.now().playing ? this.host.settle || 0 : 0);
+    }
+    _prune() {
+      const keep = new Set(Object.values(this.tracks).flatMap((t) => [t.cur.take, t.was]).filter(Boolean)), left = [], all = this.takes.filter((k) => k.state === 'ready' && !keep.has(k) && !k.keep);
+      const known = (k) => { const t = this.tracks[k.stem]; return t && [...t.slots, ...t.clips].includes(k.of); }, spare = this.host.spare || 6, old = all.filter(known).filter((k) => !k.raw).sort((a, b) => b.used - a.used);
+      for (const k of this.takes) if (k.state !== 'ready' ? !known(k) && k.state === 'wait' : !keep.has(k) && !k.keep && (Date.now() > (k.quietAt || 0) + 500) && (!known(k) || k.raw && Date.now() - (k.used || 0) > 4000 || old.indexOf(k) >= spare)) left.push(k);
+      for (const k of left) { if (k.voice !== null) { this.voices[k.voice] = null; this.host.arm(k.voice, null, k.stem); } this.takes.splice(this.takes.indexOf(k), 1); if (k.state === 'ready') this.host.drop(k); }
+    }
+
+    /* ---- what plays ---- */
+
+    _tick() {
+      const n = this.host.now(), id = n.song ? n.id || n.song : null;
+      if (n.playing) for (const t of Object.values(this.tracks)) if (t.alone) { if (t.hand === t.alone) t.hand = null; if (t.next && t.next.id === t.alone) t.next = null; t.alone = null; }
+      if (this.replaying && this.replaying.ready && !(this.song && this.replaying.gone)) { if (Date.now() > this._hold) this.replaying = null; else if (n.song !== this.replaying.song || !n.playing || n.position > 3) return; else if (this.song) { this._leave({ song: null }); this.replaying && (this.replaying.gone = true); } }
+      if (id !== (this.song ? this.song.id : null)) { if (this.song || !id) { const had = !!this.song; this._leave(n); if (had) this.host.changed(); } if (id) { this._enter(n); this.host.changed(); } }
+      if (this.song && this.state === 'idle' && (n.playing || this._wanted())) this._begin();
+      if (this.state === 'wait' && (!this.host.busy() || this._wanted())) this._begin();
+      if (this.stale && this.state === 'ready' && Date.now() - this.compared > (Object.keys(this.deep).length < 20 ? 15000 : 120000)) { const run = this.run; this._compare().then(() => { if (run === this.run) this._rankAll(); }); }
+      const ready = this.state === 'ready' && !!this.info.beat, bar = ready ? this._bar(n.position + LEAD_S) : null; let news = false;
+      for (const { stem, input } of this.host.stems()) news = this._one(stem, input, n, bar) || news;
+      const there = new Set(this.host.stems().map((x) => x.stem)); for (const s in this.tracks) { const t = this.tracks[s]; if (!there.has(s) && (t.cur.id !== this._rest(s) || t.next || t.hand)) { t.next = t.hand = null; this._switch(s, t, { id: this._rest(s) }); news = true; } }
+      if (Date.now() - (this._swept || 0) > 500) { this._swept = Date.now(); this._prune(); const e = JSON.stringify(this.host.stems().map(({ stem }) => this._t(stem).slots.map((x) => x && x.kind !== 'clip' && this.host.ext.state(stem, x)))); if (e !== this._ext) { this._ext = e; news = true; } }
+      if (news) this.host.changed();
+    }
+    // The bar at which something started now comes in.
+    _line(bar) { const q = this.quant; return q ? (Math.floor(bar / q + 1e-6) + 1) * q : bar; }
+    _one(stem, input, n, bar) {
+      const t = this._t(stem), rest = input ? 'none' : 'song', spb = bar === null ? 2 : this._secs(); let news = false; for (const k of this.takes) if (k.stem === stem) k.keep = false;
+      // Something was started by hand: once it is ready, on the next line.
+      if (t.next) {
+        const w = t.next, x = this._src(stem, w.id); if (!x) t.next = null; else {
+          let ok = true;
+          if (x.kind === 'clip') {
+            ok = false; if (bar !== null) {
+              const from = n.playing ? Math.max(this._line(bar), w.from || 0) : Math.max(0, bar);
+              // Nothing of it is heard for a while there: another place for it, where it begins at once.
+              const quiet = (k) => k.on && !k.on.slice(Math.max(0, Math.floor(from)), Math.floor(from) + 4).includes('1'), k0 = x.place && this.takes.find((k) => k.of === x && this._covers(k, from)); if (!w.fresh && x.place && (!k0 || quiet(k0)) && t.cur.id !== w.id) { x.place = undefined; w.fresh = true; } w.fresh = true;
+              const k = this._need(stem, x, x, x.place ? from : this._reach(), true); if (k) { k.keep = true; k.used = Date.now(); if (n.playing && k.first > from) w.from = k.first; ok = this._arm(k) && (!n.playing || (from >= k.first && this._there(k, n.position + LEAD_S + (from - bar) * spb))); }
+            }
+            if (!n.playing && bar === null && !this.song) ok = false;
+          } else if (!FIXED.has(x.id)) { const e = this.host.ext.state(stem, x); if (!w.told) { w.told = true; this.host.ext.prepare(stem, x); } if (e.error) { x._error = e.error; t.next = null; return true; } ok = !!e.ready; }
+          if (t.next && ok) {
+            if (w.at === undefined) { w.at = n.playing && bar !== null ? this._line(bar) : null; if (w.from) w.at = Math.max(w.at || 0, w.from); }
+            if (w.at !== null && bar !== null && n.playing && (bar < w.at - 1e-6 && w.at - bar < Math.max(9, 2 * this.quant))) { /* not yet */ } else { t.hand = w.id; t.next = null; news = true; }
+          } else if (t.next) w.at = undefined;
+        }
+      }
+      // What comes on the timeline is made ready in time, whatever plays now.
+      let plan = null; if (bar !== null && t.clips.length) for (const c of t.clips) {
+        const x = this._src(stem, c.src); if (!x) continue; const inside = bar >= c.from && bar < c.from + c.bars; if (inside) plan = c; if (t.hand !== null) continue;
+        const away = (c.from - bar) * spb; if (away > SOON_S + this.took * 1.5 || bar >= c.from + c.bars) continue;
+        if (x.kind !== 'clip') { if (!FIXED.has(x.id) && away < SOON_S && !c._told && !(x.kind === 'live' && this._others(x))) { c._told = true; this.host.ext.prepare(stem, x); } continue; } const k = this._need(stem, c, x, Math.max(c.from, c.place ? bar : inside ? this._reach() : c.from)); if (k) { k.used = Date.now(); if (away < 8) { k.keep = true; this._arm(k); } }
+      }
+      const want = t.hand !== null ? t.hand : plan ? plan.src : rest, x = this._src(stem, want) || { id: rest, kind: rest }, of = t.hand !== null ? x : plan; let to = { id: x.id };
+      if (x.kind === 'clip') {
+        let k = null; if (bar !== null && bar >= 0) {
+          k = this._need(stem, of, x, bar, t.hand !== null); if (k && this._covers(k, bar) && this._there(k, n.position + LEAD_S)) { k.used = Date.now(); if (!this._arm(k)) k = null; } else k = null;
+          // It begins anew: that has to be there before this one is over.
+          const p = of.place; if (k && (k.first + k.len - bar) * spb < SOON_S + this.took * 1.5 && k.first + k.len < (plan && t.hand === null ? plan.from + plan.bars : this.info.n)) { const q = this._need(stem, of, x, k.first + k.len); if (q) { q.used = Date.now(); if ((k.first + k.len - bar) * spb < 8) { q.keep = true; this._arm(q); } } } if (!p) k = null;
+        }
+        to = k ? { id: x.id, take: k } : { id: rest, wait: x.id };
+      } else if (!FIXED.has(x.id)) { const e = this.host.ext.state(stem, x); if (t.cur.id === x.id && e.dead) { if (t.hand === x.id) t.hand = null; to = { id: rest }; } else if (t.cur.id !== x.id && !e.ready) to = { id: rest, wait: x.id }; }
+      if (to.id !== t.cur.id || to.take !== t.cur.take) { this._switch(stem, t, to); news = true; }
+      if (n.playing && bar !== null) news = this._remember(stem, t, bar) || news;
+      return news;
+    }
+    // The song's own stem is heard, or not: of the drums also the parts of the kit.
+    _mask(stem, id, ms) {
+      const L = this.host.layers, o = this._stem(stem); if (o && o.input) return; const x = this._src(stem, id), live = x && x.kind === 'live'; if (SPLIT.includes(stem)) L.follow(stem, live ? 'live' : 'song', true); L.mask(stem, !(id === 'song' || live), ms);
+      if (stem === 'drums') for (const p of KIT) L.mask('drums>' + p, !(id === 'song' || live), ms);
+    }
+    _switch(stem, t, to) {
+      const was = t.cur, a = this._src(stem, was.id), b = this._src(stem, to.id); t.cur = to; t.was = was.take || null;
+      if (to.take) this._level(to.take, b.gain, IN_MS); else if (to.id !== was.id && !FIXED.has(to.id)) { if (b.kind === 'live') for (const s in this.tracks) { const q = this.tracks[s], y = s !== stem && !FIXED.has(q.cur.id) && this._src(s, q.cur.id); if (y && y.kind === 'live' && !this.host.ext.state(s, y).ready) { q.hand = 'song'; } } this.host.ext.play(stem, b, true); }
+      if (was.take) this._level(was.take, 0, OUT_MS); if (to.id !== was.id) { if (a && !was.take && !FIXED.has(was.id)) this.host.ext.play(stem, a, false); if (was.src && !a) this.host.ext.play(stem, was.src, false); this._mask(stem, to.id); } to.src = FIXED.has(to.id) || to.take ? undefined : b;
+    }
+    // What was started by hand, bar by bar: for a saved remix; while recording also onto the timeline.
+    _remember(stem, t, bar) {
+      const b = Math.floor(bar), part = bar - b; if (b < 0 || b >= this.info.n || part < 0.3 || part > 0.9 || t.logged === b) return false; t.logged = b; if (t.hand === null) { if (t.log.length) t.log = carve(t.log, b, 1); return false; }      // played through once more as the timeline has it: that counts
+      const id = t.cur.wait ? this._rest(stem) : t.cur.id, x = this._src(stem, id), place = t.cur.take && x && x.place ? plain(x.place) : undefined, write = (l) => { l = carve(l, b, 1); const p = l.find((c) => c.src === id && c.from + c.bars === b && JSON.stringify(c.place) === JSON.stringify(place)); if (p) p.bars++; else l.push(Object.assign({ id: newId(), src: id, from: b, bars: 1 }, place ? { place } : {})); return l.sort((p, q) => p.from - q.from); };
+      t.log = write(t.log); if (!this.record) return false; if (id === this._rest(stem)) t.clips = carve(t.clips, b, 1); else t.clips = write(t.clips); this.remix = null; clearTimeout(this._later); this._later = setTimeout(() => this._store(), 600); return true;
+    }
+    // The player lost what it had (Pd started again).
+    rearm() { this.voices.forEach((k, v) => { if (k) { k.armed = Date.now(); this.host.arm(v, k.sound, k.stem); this.host.level(v, k.level || 0, 20); } }); for (const s in this.tracks) { const c = this.tracks[s].cur, x = !c.take && !FIXED.has(c.id) && this._src(s, c.id); if (x) this.host.ext.play(s, x, true); } }
+    again() { this.state = this.song ? 'idle' : this.state; this.host.changed(); }
+
+    /* ---- remixes ---- */
+
+    _keep() { this.host.write({ quant: this.quant, remixes: this.remixes, sets: this.sets }); }
+    async _open(name) {
+      const s = await this._find(name); if (!s) return; const note = `Opening ${s.title}. What plays goes on until it is there.`; this._say(note, 60000); this.host.changed();
+      try { await this.host.open(name); if (this.note === note) this.note = ''; } catch (e) { this._say(`${s.title}: ${e.message || e}`, 12000); }
+    }
+    _save(name, set) {
+      const id = newId(), at = Date.now();
+      if (set) { const x = this.host.set && this.host.set(); if (!x) return; this.remixes.unshift({ id, at, kind: 'set', name: cut(name, 80) || `DJ mix, ${x.play.length} songs`, what: x.play.join(' / '), set: x }); }
+      else {
+        if (!this.song || this.song.piece) return; const tracks = this._shot(), what = [];
+        for (const s in this.tracks) {
+          const t = this.tracks[s]; let clips = t.clips; for (const c of t.log) { clips = carve(clips, c.from, c.bars); if (c.src !== this._rest(s) && this._src(s, c.src)) clips = [...clips, Object.assign({}, c, { id: newId() })]; }
+          if (!clips.length && !tracks[s] && !(t.hand && t.hand !== this._rest(s))) continue; tracks[s] = plain({ slots: t.slots, clips: clips.sort((p, q) => p.from - q.from), hand: !t.log.length && t.hand !== null ? t.hand : undefined });
+          for (const c of clips) { const x = this._src(s, c.src), w = x && !FIXED.has(x.id) ? `${s}: ${x.title}` : ''; if (w && !what.includes(w)) what.push(w); }
+        }
+        if (!Object.keys(tracks).length) return; this.remixes.unshift({ id, at, kind: 'session', name: cut(name, 80) || `${this.song.title} remix`, what: what.join(' + '), song: { name: this.song.name, title: this.song.title }, tracks }); this.remix = id;
+      }
+      this.remixes.length = Math.min(this.remixes.length, MAX_REMIXES); this._keep();
+    }
+    // One of the Decks, from before there was a session.
+    _decks(r) {
+      const out = {}, of = (s) => out[s] || (out[s] = { slots: [], clips: [] }), runs = (cells) => { const l = []; for (const m of String(cells || '').matchAll(/1+/g)) l.push([m.index, m[0].length]); return l; };
+      const put = (s, src, cells, place) => { const t = of(s), same = t.slots.find((x) => x.name === src.name && x.part === src.part && x.kind === src.kind); const x = same || Object.assign({ id: newId(), gain: 1 }, src); if (!same) t.slots.push(x); for (const [from, bars] of runs(cells)) t.clips = [...carve(t.clips, from, bars), Object.assign({ id: newId(), src: x.id, from, bars }, place ? { place } : {})].sort((a, b) => a.from - b.from); };
+      (r.clips || []).forEach((l, k) => l.forEach((c) => { for (const s of c.stems.length >= ALL ? ['input' + (k + 1)] : c.stems) put(s, { kind: 'clip', name: c.name, title: c.title, part: c.stems.length >= ALL ? 'all' : s, gain: c.gain === undefined ? 1 : c.gain }, c.cells, Number.isInteger(c.move) ? { move: c.move, tune: c.tune } : null); }));
+      if (r.live && r.live.lanes) for (const s of SPLIT) if (String(r.live.lanes[s] || '').includes('1')) { const h = r.live.hears || {}; put(s, { kind: 'live', title: h.file ? h.file.title : 'Live separate', source: h.source || 'tab', file: h.file }, r.live.lanes[s]); }
+      return out;
+    }
+    async _replay(id) {
+      const r = this.remixes.find((x) => x.id === id); if (!r) return; if (r.kind === 'set') { await this.host.playSet(r.set); return; }
+      const tracks = r.kind === 'decks' ? this._decks(r) : plain(r.tracks), songs = await this.host.songs(), gone = []; if (!songs.some((s) => s.name === r.song.name)) gone.push(r.song.title);
+      for (const s in tracks) for (const x of tracks[s].slots) if (x && x.kind === 'clip' && !(await this._find(x.name)) && !gone.includes(x.title)) gone.push(x.title); if (gone.length) return this._say(`Not in the library any more: ${gone.join(', ')}`, 15000);
+      // Its first clips are made before it starts, so that none comes too late. What plays now goes on until then.
+      const mine = this.replaying = { id, song: r.song.name, tracks, takes: [], ready: false }, still = () => this.replaying === mine; this.host.changed();
+      for (const s in tracks) if (/^input/.test(s) && this.host.show) this.host.show(s);
+      for (const s in tracks) { const l = tracks[s]; for (const of of [...l.clips.filter((c) => c.from < 12), ...l.slots.filter((x) => x && x.id === l.hand)]) { const src = l.slots.find((x) => x && x.id === (of.src || of.id)); if (!src || src.kind !== 'clip' || this._raw(src.name)) continue; const t = { id: newId(), stem: s, of, src, move: of.place ? of.place.move : null, tune: of.place ? of.place.tune : undefined, state: 'wait', voice: null, raw: false, after: of.from || 0 }; mine.takes.push(t); await this._make(t, r.song.name); if (!still()) return; } }
+      mine.takes = mine.takes.filter((t) => t.state === 'ready'); mine.ready = true; this._hold = Date.now() + 10000; this.host.play(r.song.name);
+    }
+  }
+
+  const api = { Session, peaks, PEAK_RATE, keyName, carve, sameLive, KIT, SPLIT };
+  if (node) module.exports = api; else window.SSSession = api;
+})();

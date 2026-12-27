@@ -219,7 +219,7 @@
     // The stem's instrument, built the first time it is wanted and there is sound to play it with.
     const unit = (s) => {
       if (!units[s] && engine.ctx && engine.nodes[s]) {
-        const u = units[s] = new Unit(engine.ctx, engine.nodes[s].input);
+        const u = units[s] = new Unit(engine.ctx, engine.feed(s));
         held[s] = new Map();
         if (rack.on(s)) { u.setVoice(S.INSTRUMENTS[rack.stems[s].inst].voice); u.set(rack.motions[s].targets(rack.stems[s])); u.setBend(rack.motions[s].bend); }
       }

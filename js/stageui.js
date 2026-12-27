@@ -4,7 +4,8 @@
 // Which control for what, everywhere on both pages:
 //   on or off                      a switch that lights up             MUTE, SOLO, ARM
 //   one of up to four or five      all of them side by side            headphones / quad / 5.1
-//   one of more, or of long names  a list that drops down              what a stem plays, what moves it, its effect
+//   one of more, or of long names  a list that drops down              what moves a stem, its effect
+//   what can be started            a slot with its own start button    what a stem plays (sessionui.js fills them in)
 //   something done once            a plain button, never lit           centre, save, add
 //   more settings                  the three dots beside what they belong to
 //
@@ -13,16 +14,12 @@
 //     host.absent(s)        '' or why it has no sound              host.muted(s)  host.silent(s): by mute or another's solo
 //     host.level(s)         0..1
 //     host.now()            { name, title, playing, duration, loading (0..1 or null), sep: Live separate runs }
-//     host.sepStems()       the stems Live separate makes
-//     host.layers()         layers.js view() with { source: what the separator hears, in words, off: it does not run }
-//     host.setLayer(stems, 'song' | 'live')
-//     host.dj()             dj.js view().now, or null              host.decks()   decks.js view(), or null
-//     host.sources(s)       [{ kind: 'device'|'link'|'synth', name }]   what else is on it now
-//     host.inputs(s)        [{ value, label, group }]              host.input(s)  the value that is on        host.setInput(s, value)
+//     host.session()        session.js view(), or null: the slots of every stem and which one is heard
+//     host.dj()             dj.js view().now, or null
 //     host.motion(s)        a value of MOTIONS or 'mixed'          host.setMotion(s, value)
 //     host.effect(s)        host.setEffect(s, id)                  host.effects   [{ id, name }]
-//     host.open(s, what)    'input' | 'motion' | 'effect'          host.opened(s, what)
-//     host.library()        async: decks.js library()              host.songs()   [{ name, title, duration }] in the list's order
+//     host.open(s, what)    'motion' | 'effect' | 'input' (added stems)          host.opened(s, what)
+//     host.library()        async: session.js library()              host.songs()   [{ name, title, duration }] in the list's order
 //   stage.foot(s)           the html of the lower half of a card   stage.bind(s, card)
 //   stage.cards()  stage.bar()  stage.levels()                     something may have changed
 //   stage.columns(row, name)   puts tempo and key into a row of the playlist     stage.listed()  the rows are there
@@ -57,17 +54,10 @@
   /* a stem's card */
   .stem-grid { grid-template-columns: repeat(auto-fill, minmax(172px, 1fr)); }
   .stem-card.flash { outline: 2px solid currentColor; outline-offset: 2px; }
-  .sc-now { margin: -2px 2px 8px; min-height: 2.35em; line-height: 1.2; } .sc-now b { display: block; font-size: 0.8rem; font-weight: 600; color: #f0f0f2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } .sc-now span { display: block; font-size: 0.7rem; color: #a0a0a6; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .sc-now { margin: -2px 2px 8px; min-height: 2.6em; line-height: 1.32; } .sc-now b { display: block; font-size: 0.8rem; font-weight: 600; color: #f0f0f2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } .sc-now span { display: block; font-size: 0.7rem; color: #a0a0a6; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .sc-now.off b { color: #8a8a90; font-weight: 500; } .sc-now.warn span { color: #ffb86b; }
-  /* the two layers of a stem: the one that is heard is lit, the one that comes next blinks */
-  .sc-lay { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; margin: 0 0 8px; } .sc-lay button, .nb-lay button { min-width: 0; padding: 4px 7px 5px; border: 1px solid rgba(255,255,255,0.16); border-radius: 7px; background: #222226; color: #a0a0a6; text-align: left; cursor: pointer; font: inherit; line-height: 1.2; overflow: hidden; }
-  .sc-lay b, .sc-lay span, .nb-lay b { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } .sc-lay b { font-size: 0.72rem; font-weight: 600; } .sc-lay span { font-size: 0.64rem; color: #8a8a90; } .sc-lay button:hover, .nb-lay button:hover { border-color: rgba(255,255,255,0.4); }
-  .sc-lay button.on { border-color: currentColor; color: inherit; background: rgba(255,255,255,0.09); } .sc-lay button.on span { color: #d0d0d4; }
-  .sc-lay button.next, .nb-lay button.next { animation: scNext 0.5s steps(2, jump-none) infinite alternate; } @keyframes scNext { from { border-color: rgba(255,255,255,0.16); } to { border-color: #fff; color: #fff; } }
-  @media (prefers-reduced-motion: reduce) { .sc-lay button.next, .nb-lay button.next { animation: none; border: 1px dashed #fff; color: #fff; } }
   .fp input { width: 100%; box-sizing: border-box; height: 34px; padding: 0 10px; background: #0d0d0f; color: #eee; border: 1px solid rgba(255,255,255,0.18); border-radius: 8px; font-size: 0.82rem; } .fp-list { max-height: 220px; overflow-y: auto; margin: 6px 0; border: 1px solid rgba(255,255,255,0.1); border-radius: 8px; } .fp-list[hidden] { display: none; }
   .fp-list button { display: block; width: 100%; padding: 6px 10px; border: 0; border-bottom: 1px solid rgba(255,255,255,0.06); background: none; color: #ddd; text-align: left; font: inherit; font-size: 0.78rem; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .fp-list button span { display: block; font-size: 0.66rem; color: #8a8a90; } .fp-list button:hover { background: rgba(255,255,255,0.07); } .fp-list button.on { color: #0f8; font-weight: 600; } .fp > .seg-btn { width: 100%; margin-top: 6px; }
-  .nb-lay { order: -1; flex: none; display: grid; grid-template-columns: auto auto; gap: 2px 4px; align-content: center; } .nb-lay i { grid-column: 1 / -1; font-style: normal; font-size: 0.66rem; color: #a0a0a6; } .nb-lay button { padding: 3px 8px; font-size: 0.72rem; } .nb-lay button.on { border-color: #0f8; color: #0f8; }
   .stem-card .card-row { align-items: center; gap: 8px; justify-content: space-between; } .stem-card .knob { flex: 0 1 92px; } .stem-card .fader { width: 24px; flex: none; }
   .sc-sw { display: flex; flex-direction: column; gap: 5px; flex: 0 1 62px; min-width: 46px; } .sc-sw .tog-btn { width: 100%; padding: 6px 2px; font-size: 0.66rem; }
   .sc-pick { display: grid; grid-template-columns: 46px minmax(0, 1fr) 26px; align-items: center; gap: 4px; margin-top: 6px; } .sc-pick label { font-size: 0.7rem; color: #a0a0a6; }
@@ -75,6 +65,7 @@
     -webkit-appearance: none; appearance: none; background: #222226 url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%23aaa' stroke-width='1.6'/%3E%3C/svg%3E") no-repeat right 8px center; }
   .sc-pick select:hover, .ss-list:hover { border-color: rgba(255,255,255,0.35); } .sc-pick select.on { border-color: currentColor; color: inherit; } .sc-pick option, .sc-pick optgroup, .ss-list option { color: #eee; background: #222226; }
   .sc-more { width: 26px; height: 30px; padding: 0; border: 0; border-radius: 7px; background: none; color: #999; cursor: pointer; display: grid; place-items: center; } .sc-more svg { width: 16px; height: 16px; fill: currentColor; stroke: none; } .sc-more:hover, .sc-more.open { background: rgba(255,255,255,0.12); color: #fff; }
+  .stem-card { container-type: inline-size; } @container (max-width: 178px) { .sc-pick { grid-template-columns: minmax(0, 1fr) 26px; gap: 1px 4px; } .sc-pick label { grid-column: 1 / -1; font-size: 0.64rem; } .card-meta .led-btn { font-size: 0; gap: 0; } .stem-card .card-head .stem-note { font-size: 0.56rem; } }
   .stem-card .card-meta { margin-top: 5px; } .card-meta .center-btn { flex: none; background: none; border-color: transparent; color: #a0a0a6; text-decoration: underline; text-underline-offset: 3px; font-weight: 500; font-size: 0.7rem; letter-spacing: 0; padding: 3px 4px; } .card-meta .center-btn:hover { color: #fff; }
   .card-meta .led-btn { flex: none; padding: 4px 8px; }
   .ss-list { height: 34px; margin-bottom: 10px; font-size: 0.82rem; } .ss-under { display: none !important; }
@@ -168,29 +159,6 @@
     };
   }
 
-  /* ---- what a stem plays, as one choice ---- */
-  // p: isInput(s), device(s): the value of the sound input it is on, or '', devices(s) [{ value, label }], setDevice(s, value or ''),
-  // link(s) { title, ready, playing } or null, playLink(s, on), instrument(s): its number, setInstrument(s, id), instruments [{ id, name }],
-  // fed(s): what a song's stem gets in place of the song, or '', deck(s): a deck plays there, settings(s): the menu with channels and link, find() or null: ask for the sound inputs
-  function inputKit(p) {
-    return {
-      list(s) {
-        const dev = p.devices(s).map((d) => ({ value: 'dev:' + d.value, label: d.label, group: p.isInput(s) ? 'Sound inputs' : 'Mix in a sound input' })), more = p.find && p.find.wanted() ? [{ value: 'find', label: p.find.label(), group: p.isInput(s) ? 'Sound inputs' : 'Mix in a sound input' }] : [];
-        if (!p.isInput(s)) return [{ value: 'none', label: (p.fed && p.fed(s)) || 'The song' }, ...dev, ...more];
-        const l = p.link(s) || {};
-        return [{ value: 'none', label: 'Nothing' }, { value: 'deck', label: 'The Decks', hidden: true }, { value: 'link', label: l.ready ? 'Link: ' + (l.title || 'online audio') : 'A link (YouTube…)' }, ...p.instruments.filter((x) => x.id).map((x) => ({ value: 'inst:' + x.id, label: x.name, group: 'Play an instrument' })), ...dev, ...more];
-      },
-      of(s) { const l = p.isInput(s) && p.link(s), i = p.isInput(s) && p.instrument(s); return l && l.playing ? 'link' : i ? 'inst:' + i : p.device(s) !== null ? 'dev:' + p.device(s) : p.isInput(s) && p.deck(s) ? 'deck' : 'none'; },
-      set(s, v) {
-        if (v === 'find') return p.find.ask(); if (v === 'deck') return;
-        const l = p.isInput(s) && p.link(s); if (v === 'link' && !(l && l.ready)) return p.settings(s);       // nothing loaded yet: there it is pasted
-        // One thing at a time: what was on goes when the new one is on.
-        const want = v.startsWith('dev:') ? v.slice(4) : null; if (v === 'link') p.playLink(s, true); if (p.isInput(s)) { const i = v.startsWith('inst:') ? Number(v.slice(5)) : 0; if (i !== p.instrument(s)) p.setInstrument(s, i); }
-        if (want !== null || p.device(s) !== null) p.setDevice(s, want); if (l && l.playing && v !== 'link') p.playLink(s, false);
-      },
-    };
-  }
-
   // What to say of the file that the separator hears (layers.js FileSource view), or null: nothing special. [text, problem]
   function fileText(file, v, taken) {
     if (!file) return ['Pick a song below: it is separated while it plays.', false];
@@ -224,83 +192,61 @@
     const cards = {}, chips = {}, el = h('div'), title = h('div', 'nb-title'), facts = h('div', 'nb-facts'), bpm = h('b'), key = h('span'), more = h('span'), stems = h('div', 'nb-stems'), song = h('div', 'nb-song');
     let lib = {}, asked = 0, sort = { by: 'mine', down: false };
     el.id = 'nowBar'; el.setAttribute('role', 'region'); el.setAttribute('aria-label', 'Now playing'); facts.append(bpm, key, more); song.append(title, facts);
-    // Every stem at once onto one layer.
-    const LAYERS = [['song', 'Song'], ['live', 'Live']], lay = h('div', 'nb-lay'), layAll = {}; lay.append(h('i', '', 'All stems'));
-    for (const [to, name] of LAYERS) { const b = layAll[to] = h('button', '', name); b.type = 'button'; b.title = to === 'song' ? 'Every stem from the song, on the next bar' : 'Vocals, drums, bass and other from the live separator, on the next bar'; b.addEventListener('click', () => { host.setLayer(host.layers().stems, to); soon(); }); lay.append(b); } stems.append(lay);
     const got = (id) => document.getElementById(id); el.append(got('transportBar'), song, got('progressRow'), got('volumeRow'), stems); document.body.insertBefore(el, got('app'));
     new ResizeObserver(() => document.documentElement.style.setProperty('--bar', (el.offsetHeight ? el.offsetHeight : 0) + 'px')).observe(el);
 
     // What a stem plays, in words: { what, how, kind: 'song' | 'other' | 'none', quiet, warn }
+    const HOW = { live: 'taken apart live', inst: 'instrument', dev: 'live input', link: 'online audio' };
+    const plays = (v, s) => { const t = v && v.stems[s]; return (t && t.slots.find((x) => x && x.id === t.cur)) || null; };
     function heard(s) {
-      const n = host.now(), v = host.decks(), d = v && v.on && v.decks, isIn = host.isInput(s), why = host.absent(s), extra = host.sources(s), base = PARTS.has(s) ? 'drums' : s, L = host.layers(); let what = '', how = '', kind = 'none', quiet = false, warn = false;
-      const at = isIn && d ? { input1: d[0], input2: d[1] }[s] : null;
-      if (at && at.name) { what = at.title; kind = 'other'; const of = at.stems.length >= 6 ? 'the whole song' : at.stems.map((x) => word[x] || x).join(' + '); how = at.state !== 'ready' ? at.say || 'being prepared…' : at.heard ? of + ', from the Decks' : of + ', comes in later'; quiet = !at.heard; }
-      else if (!isIn && L.on[s] === 'live') { what = L.source || 'Live separator'; how = L.quiet ? 'live: no sound comes in' : 'taken apart live'; kind = 'other'; quiet = !!L.quiet; }
-      else if (!isIn && !why && L.on[UNDER[s]] === 'live') { what = host.title(UNDER[s]) + ' has it'; how = 'the live separator does not part it'; quiet = true; }
+      const n = host.now(), v = host.session(), t = v && v.stems[s], x = plays(v, s), isIn = host.isInput(s), why = host.absent(s), base = PARTS.has(s) ? 'drums' : s, up = UNDER[s], u = up && plays(v, up); let what = '', how = '', kind = 'none', quiet = false, warn = false;
+      if (x && x.kind !== 'song') {
+        what = x.title; kind = 'other'; how = x.error || x.say || (x.kind !== 'clip' ? HOW[x.kind] : x.part === 'all' ? 'the whole song' : 'its ' + (word[x.part] || x.part)); warn = !!x.error; quiet = warn || (x.kind === 'clip' && !n.playing); if (x.kind === 'clip' && !n.playing) how = 'paused';
+      } else if (!isIn && up && (!x || x.kind === 'song') && u && (u.kind === 'live' || (PARTS.has(s) && u.kind !== 'song'))) { what = host.title(up) + ' has it'; how = u.title; quiet = true; }
+      else if (!isIn && t && t.cur === 'none' && n.title) { what = 'Stopped'; how = 'start a slot below'; quiet = true; }
       else if (!isIn && !why && n.title) {
-        const w = host.dj(), j = w && w.stems && w.stems.find((x) => x.stem === base); what = j && j.from ? j.from : n.title; kind = j && j.from && j.from !== n.title ? 'other' : 'song'; how = j && j.to && j.to !== j.from ? '→ ' + j.to : n.playing ? '' : 'paused'; quiet = !n.playing;
-        const by = d && n.playing && d.find((x) => x.heard && x.duck && x.stems.includes(base)); if (by) { how = 'silent: ' + by.title + ' plays its ' + word[base]; quiet = warn = true; }
+        const w = host.dj(), j = w && w.stems && w.stems.find((q) => q.stem === base); what = j && j.from ? j.from : n.title; kind = j && j.from && j.from !== n.title ? 'other' : 'song'; how = j && j.to && j.to !== j.from ? '→ ' + j.to : n.playing ? '' : 'paused'; quiet = !n.playing;
       }
-      if (extra.length) { const t = extra.map((x) => x.name).join(' + '); if (what) how = (how ? how + ' · ' : '') + '+ ' + t; else { what = t; kind = 'other'; how = { device: 'live input', link: 'online audio', synth: 'instrument' }[extra[0].kind] || ''; } quiet = false; }
-      if (!what) { what = isIn ? 'Nothing yet' : why || 'No song loaded'; how = isIn ? 'choose an input below' : ''; quiet = true; }
+      const next = t && t.next && t.next !== t.cur && t.slots.find((q) => q && q.id === t.next); if (next) { how = 'next: ' + (next.kind === 'song' ? 'the song' : next.title) + (next.say ? ' (' + next.say + ')' : ''); if (!what) { what = 'Nothing yet'; quiet = true; } }
+      if (!what) { what = isIn ? 'Nothing yet' : why || 'No song loaded'; how = isIn ? 'drop a source below' : ''; quiet = true; }
       else if (host.muted(s)) { how = 'muted'; quiet = warn = true; } else if (host.silent(s)) { how = 'silent: another stem is on solo'; quiet = warn = true; }
       return { what, how, kind, quiet, warn };
     }
 
     /* the lower half of a card */
-    const pick = (what, name) => `<div class="sc-pick"><label>${name}</label><select class="${what}-pick" aria-label="${name}"></select><button type="button" class="sc-more ${what}-more" title="${{ input: 'Volume, channels, a link…', motion: 'Speed, smoothing, sound events…', effect: 'Amount, and what turns its knob…' }[what]}" aria-label="${name} settings">${DOTS}</button></div>`;
-    const foot = () => pick('input', 'Input') + pick('motion', 'Motion') + pick('effect', 'Effect');
+    const pick = (what, name) => `<div class="sc-pick"><label>${name}</label><select class="${what}-pick" aria-label="${name}"></select><button type="button" class="sc-more ${what}-more" title="${{ motion: 'Speed, smoothing, sound events…', effect: 'Amount, and what turns its knob…' }[what]}" aria-label="${name} settings">${DOTS}</button></div>`;
+    const foot = () => '<div class="ss-slots"></div>' + pick('motion', 'Motion') + pick('effect', 'Effect');
     function bind(s, card) {
       const q = (c) => card.querySelector(c), k = cards[s] = { card, now: q('.sc-now'), what: q('.sc-now b'), how: q('.sc-now span') };
-      if (host.layers().stems.includes(s)) {
-        const box = h('div', 'sc-lay'); box.setAttribute('role', 'group'); box.setAttribute('aria-label', host.title(s) + ': what it plays'); k.lay = {};
-        for (const [to, name] of [['song', 'Song'], ['live', 'Live']]) { const b = h('button'), t = h('span'); b.type = 'button'; b.dataset.layer = to; b.append(h('b', '', name), t); b.addEventListener('click', (e) => { e.stopPropagation(); host.setLayer([s], to); soon(); }); box.append(b); k.lay[to] = { b, t }; }
-        k.now.after(box);
-      }
-      for (const w of ['input', 'motion', 'effect']) {
+      // A stem that was added: its input, its link, and taking it out again.
+      if (host.isInput(s)) { const b = k.inputMore = h('button', 'sc-more'); b.type = 'button'; b.innerHTML = DOTS; b.title = 'Its input, a link, or remove this stem'; b.setAttribute('aria-label', host.title(s) + ': input settings, remove'); b.style.cssText = 'margin-left:auto;height:22px'; b.addEventListener('click', () => host.open(s, 'input')); q('.card-head').append(b); }
+      for (const w of ['motion', 'effect']) {
         k[w] = q(`.${w}-pick`); k[w + 'More'] = q(`.${w}-more`); k[w + 'More'].addEventListener('click', () => host.open(s, w)); k[w].setAttribute('aria-label', host.title(s) + ': ' + w);
       }
       for (const [g, list] of MOTIONS) { const box = g ? h('optgroup') : k.motion; if (g) { box.label = g; k.motion.append(box); } for (const [v, t] of list) box.append(new Option(t, v)); }
       const mixed = new Option('Sound + by itself', 'mixed'); mixed.hidden = true; k.motion.append(mixed);
       for (const x of host.effects) k.effect.append(new Option(x.id ? x.name : 'None', String(x.id)));
       k.motion.addEventListener('change', () => { host.setMotion(s, k.motion.value); soon(); }); k.effect.addEventListener('change', () => { host.setEffect(s, Number(k.effect.value)); soon(); });
-      k.input.addEventListener('change', () => { host.setInput(s, k.input.value); soon(); });
-    }
-    function inputsOf(s, k) {
-      if (document.activeElement === k.input && isOpen(k.input)) return;
-      const list = host.inputs(s), cur = host.input(s), sig = JSON.stringify(list); if (sig !== k.sig) { k.sig = sig; k.input.textContent = ''; const groups = {}; for (const o of list) { let box = k.input; if (o.group) { box = groups[o.group]; if (!box) { box = groups[o.group] = h('optgroup'); box.label = o.group; k.input.append(box); } } const x = new Option(o.label, o.value); x.hidden = !!o.hidden; box.append(x); } }
-      if (k.input.value !== cur) k.input.value = cur; cls(k.input, 'on', cur !== list[0].value); const o = k.input.selectedOptions[0]; tip(k.input, o ? o.textContent : '');
     }
     // At once after a quiet moment; while stems move, the pages say so with every step (20 a second): then seven times a second.
     let due = false, drawn = 0; const soon = () => { if (due) return; due = true; const go = () => requestAnimationFrame(() => { due = false; drawn = performance.now(); draw(); bar(); }), wait = drawn + 140 - performance.now(); if (wait > 0) setTimeout(go, wait); else go(); };
-    const WHY = { starting: 'the separator starts…', preparing: 'the file is prepared…', silent: 'waits for sound…', stopped: 'the separator stopped', bar: 'on the next bar' };
-    function layer(s, at) {
-      const L = host.layers(), n = host.now();
-      for (const to in at) {
-        const { b, t } = at[to], on = L.on[s] === to, next = L.wait[s] === to; cls(b, 'on', on); cls(b, 'next', next); if (b.getAttribute('aria-pressed') !== String(on)) b.setAttribute('aria-pressed', String(on));
-        const own = to === 'song' ? n.title || 'no song' : L.source || 'choose a source'; set(t, next ? (to === 'live' && WHY[L.why]) || 'on the next bar' : own);
-        tip(b, (to === 'song' ? 'The song\u2019s own ' + (word[s] || s) + ': ' : 'The ' + (word[s] || s) + ' out of the live separator: ') + own + (on ? ' (heard now)' : next ? ' (comes next)' : ''));
-      }
-    }
     function draw() {
       for (const s of host.stems) {
         const k = cards[s]; if (!k || k.card.hidden) continue; const x = heard(s);
         set(k.what, x.what); set(k.how, x.how || (x.kind === 'song' ? 'its own ' + (word[s] || s) : '')); tip(k.now, x.what + (x.how ? ' — ' + x.how : '')); cls(k.now, 'off', x.quiet); cls(k.now, 'warn', x.warn);
-        if (k.lay) layer(s, k.lay);
         const m = host.motion(s); if (k.motion.value !== m && !isOpen(k.motion)) k.motion.value = m; cls(k.motion, 'on', m !== 'none');
-        for (const w of ['input', 'motion', 'effect']) cls(k[w + 'More'], 'open', host.opened(s, w));
-        const e = String(host.effect(s)); if (k.effect.value !== e && !isOpen(k.effect)) k.effect.value = e; cls(k.effect, 'on', e !== '0'); inputsOf(s, k);
+        for (const w of ['input', 'motion', 'effect']) if (k[w + 'More']) cls(k[w + 'More'], 'open', host.opened(s, w));
+        const e = String(host.effect(s)); if (k.effect.value !== e && !isOpen(k.effect)) k.effect.value = e; cls(k.effect, 'on', e !== '0');
       }
     }
 
     /* the bar */
     const round = (v) => (Math.round(v * 10) / 10).toString();
     function bar() {
-      const n = host.now(), v = host.decks(), f = lib[n.name] || {}, live = v && v.song && v.song.name === n.name && v.beat && !v.beat.at ? 60 / v.beat.P : null, t = live || f.bpm, w = host.dj();
+      const n = host.now(), v = host.session(), f = lib[n.name] || {}, live = v && v.song && v.song.name === n.name && v.beat && !v.beat.at ? 60 / v.beat.P : null, t = live || f.bpm, w = host.dj();
       set(title, n.title || (n.sep ? 'Live separate' : 'No song loaded')); tip(title, n.title || ''); set(bpm, n.title && t ? (!live && f.loose ? '~' : '') + round(t) + ' BPM' : ''); bpm.hidden = !bpm.textContent;
       const c = f.camelot || (live && v.camelot) || '', kn = f.key || (live && v.key) || ''; set(key, n.title && c ? 'Key ' + c + (kn ? ' (' + kn + ')' : '') : ''); key.hidden = !key.textContent;
       const next = w && w.next ? 'next: ' + w.next.title : ''; set(more, n.loading !== null && n.loading !== undefined ? 'loading ' + Math.round(n.loading * 100) + '%' : !n.title ? (n.sep ? 'takes the sound that comes in apart' : 'pick one from Songs') : [n.playing ? '' : 'paused', w && w.mixing ? 'mixing' : '', next].filter(Boolean).join(' · '));
-      const L = host.layers(); for (const to in layAll) { const b = layAll[to], on = L.stems.every((s) => L.on[s] === to); cls(b, 'on', on); cls(b, 'next', L.stems.some((s) => L.wait[s] === to)); b.setAttribute('aria-pressed', String(on)); }
       let shown = 0;
       for (const s of host.stems) {
         const x = host.absent(s) && !(host.isInput(s)) ? null : heard(s), on = x && x.kind !== 'none'; let k = chips[s]; if (!on) { if (k) k.b.hidden = true; continue; } shown++;
@@ -330,10 +276,13 @@
       cls(listEl, 'sorted', sort.by !== 'mine' || !!q); none.hidden = !rows.length || !!shown;
       for (const by in cols) { cols[by].setAttribute('aria-pressed', String(sort.by === by)); set(cols[by], cols[by].dataset.t + (sort.by === by ? (sort.down ? ' ↓' : ' ↑') : '')); }
     }
-    function listed() { const on = host.songs().length > 0; head.style.display = find.style.display = on ? '' : 'none'; const r = listEl.querySelector('.song-item'), d = r && r.querySelector('.song-duration'); if (d && r.offsetWidth) { const e = head.getBoundingClientRect().right - parseFloat(getComputedStyle(head).paddingRight) - d.getBoundingClientRect().right - parseFloat(getComputedStyle(head).columnGap); head.style.setProperty('--sl-end', Math.max(0, e) + 'px'); head.lastChild.style.marginLeft = Math.min(0, e) + 'px'; } order(); factsSoon(); }
+    // The heads over their columns: again whenever the list gets another width (its window opened, a scroll bar).
+    function align() { const r = listEl.querySelector('.song-item'), d = r && r.querySelector('.song-duration'); if (d && r.offsetWidth) { const e = head.getBoundingClientRect().right - parseFloat(getComputedStyle(head).paddingRight) - d.getBoundingClientRect().right - parseFloat(getComputedStyle(head).columnGap); head.style.setProperty('--sl-end', Math.max(0, e) + 'px'); head.lastChild.style.marginLeft = Math.min(0, e) + 'px'; } }
+    new ResizeObserver(align).observe(listEl);
+    function listed() { const on = host.songs().length > 0; head.style.display = find.style.display = on ? '' : 'none'; align(); order(); factsSoon(); }
     let factsDue = 0; const factsSoon = () => { clearTimeout(factsDue); factsDue = setTimeout(facts_, 250); };
     async function facts_() { const n = ++asked; try { const x = await host.library(); if (n !== asked) return; lib = x || {}; } catch (e) { return; } for (const r of listEl.querySelectorAll('.song-item')) fill(r); if (sort.by === 'bpm' || sort.by === 'key') order(); bar(); }
     return { foot, bind, cards: soon, bar: soon, levels, columns, listed, facts: factsSoon, heard, el, get lib() { return lib; } };
   }
-  window.SSStage = { create, filePicker, fileText, motionKit, inputKit, asList, tidy, MOTIONS, now: '<div class="sc-now"><b></b><span></span></div>' };
+  window.SSStage = { create, filePicker, fileText, motionKit, asList, tidy, MOTIONS, now: '<div class="sc-now"><b></b><span></span></div>' };
 })();

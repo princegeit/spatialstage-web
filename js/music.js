@@ -3,7 +3,7 @@
 // Helper ("piece", from 1.6 on) to separate it while it plays. Nothing is written in the folder, and the songs stay on this PC.
 //
 //   const music = SSMusic.create({ fileOf(name), changed(), sound(k, run, at, [L, R]), cleared(run) })    fileOf: the file of an unsplit song in the playlist, or null
-//   music.list({ q, from, count })   music.pick()   music.again()   music.remove(folder)     see deckui.js page.music
+//   music.list({ q, from, count })   music.pick()   music.again()   music.remove(folder)     see sessionui.js page.music
 //   music.has(name)  music.find(name)  music.file(name) async
 //   music.start(k, o, { say, wave, run })   async: decklive.js start, with a worker of its own      music.live(op, ...)   the rest of it
 (function () {
@@ -66,7 +66,7 @@
         if (d.sound) return void sound(...d.sound);
         if (d.clear) return void cleared(d.clear);
         const [, run, m] = d.tell, r = runs.get(run); if (!r) return;
-        if (m.say !== undefined) r.say(m.say); else if (m.ready) { r.ready = true; r.ok(Object.assign(m.ready, { run })); } else if (m.wave) r.wave(m.wave); else if (m.error) { runs.delete(run); if (r.ready) r.say('It stopped: ' + m.error); else r.no(new Error(m.error)); }
+        if (m.say !== undefined) r.say(m.say); else if (m.ready) { r.ready = true; if (r.there) r.there(m.ready.from); r.ok(Object.assign(m.ready, { run })); } else if (m.join || m.from === null) { if (r.there) r.there(m.from); } else if (m.wave) r.wave(m.wave); else if (m.error) { runs.delete(run); if (r.ready) r.say('It stopped: ' + m.error); else r.no(new Error(m.error)); }
       };
       w.onerror = (e) => { if (worker !== w) return; worker = null; w.terminate(); for (const r of runs.values()) if (r.ready) r.say('It stopped. Drag it here again.'); else r.no(new Error(e.message || 'the separator stopped')); runs.clear(); };
       return w;

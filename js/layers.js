@@ -2,7 +2,7 @@
 // another sound at the same moment ("live"). Exactly one of them is heard. This file only decides which, and when: the
 // host has the sound. One file for both rigs: the Pd rig runs it in bridge/server.js, the web app in the page (app.js).
 //
-//   by itself   the song while a song plays, the separator while none does
+//   by itself   the song while a song plays, the separator while none does (strict: the song always; session.js says what else)
 //   chosen      set(stems, to): on the next bar, all of them together, and it stays so. Nothing is ever cut: the old
 //               layer plays on until the bar, and for "live" until the separator really gives sound.
 //
@@ -27,7 +27,7 @@ const SLOW_MS = 350;         // and when it is nobody's choice: the song starts,
 const LEAD_S = 0.05;         // begun this much before the bar line
 const LONGEST_S = 6;         // a bar further off than this is not waited for
 
-// The first bar line after t. beat: decks.js's { P, edge, at } (at: every bar line of a song that drifts).
+// The first bar line after t. beat: session.js's { P, edge, at } (at: every bar line of a song that drifts).
 function nextBar(beat, t) {
   if (!beat || !beat.P) return null;
   if (beat.at && beat.at.length) { const a = beat.at.find((x) => x > t); return a === undefined ? null : a; }
@@ -38,7 +38,7 @@ function nextFourth(beats, t) { if (!beats) return null; for (let i = 0; i < bea
 
 class Layers {
   constructor(host) {
-    this.host = host; this.pick = {}; this.wait = {}; this.on = {}; this.sent = { song: {}, live: {} }; this.was = '';
+    this.host = host; this.pick = {}; this.wait = {}; this.on = {}; this.sent = { song: {}, live: {} }; this.was = ''; this.masked = {}; this.vol = {}; this.strict = false;
     for (const s of STEMS) this.on[s] = 'song';
   }
   // Which layer of a stem is heard; of a part of one, that one's.
@@ -68,6 +68,10 @@ class Layers {
     if (this.on[s] === to) { delete this.wait[s]; if (to === 'song') delete this.pick[s]; else this.pick[s] = to; return; }
     this.wait[s] = { to, at: now ? null : undefined, own: true }; this.tick();
   }
+  // Something else plays on this stem (session.js): neither of its layers is heard. 'drums>kick': the kick as a part of the drums.
+  mask(key, on, ms) { if (!!this.masked[key] === !!on) return; this.masked[key] = !!on; this._send(ms === undefined ? FADE_MS : ms); }
+  // How loud the separator's sound of a stem is.
+  volume(s, g) { this.vol[s] = g; this._send(40); }
   // The separator could not be started.
   drop() { let n = 0; for (const s of STEMS) if (this.wait[s] && this.wait[s].to === 'live') { delete this.wait[s]; n++; } if (n) this.host.changed(); }
 
@@ -86,15 +90,16 @@ class Layers {
       }
       delete this.wait[s]; if (w.own && w.to === 'song') delete this.pick[s]; else this.pick[s] = w.to; ms = FADE_MS;
     }
-    for (const s of STEMS) this.on[s] = !running ? 'song' : this.pick[s] || (n.playing ? 'song' : 'live');
+    for (const s of STEMS) this.on[s] = !running ? 'song' : this.pick[s] || (n.playing || this.strict ? 'song' : 'live');
     this._send(ms);
     const v = JSON.stringify([this.on, this.wait]); if (v !== this.was) { this.was = v; this.host.changed(); }
   }
   _send(ms) {
     const song = {}, live = {}; let any = false;
     const put = (of, sent, s, v) => { if (sent[s] !== v) { of[s] = sent[s] = v; any = true; } };
-    for (const s of STEMS) { put(song, this.sent.song, s, this.on[s] === 'live' ? 0 : 1); put(live, this.sent.live, s, this.on[s] === 'live' ? 1 : 0); }
-    for (const s in UNDER) put(song, this.sent.song, s, this.on[UNDER[s]] === 'live' ? 0 : 1);
+    const m = this.masked;
+    for (const s of STEMS) { put(song, this.sent.song, s, this.on[s] === 'live' || m[s] ? 0 : 1); put(live, this.sent.live, s, this.on[s] === 'live' && !m[s] ? (this.vol[s] === undefined ? 1 : this.vol[s]) : 0); }
+    for (const s in UNDER) put(song, this.sent.song, s, this.on[UNDER[s]] === 'live' || m[s] || m[UNDER[s] + '>' + s] ? 0 : 1);
     if (any) this.host.gains(song, live, ms);
   }
   // The player lost what it had (Pd started again).

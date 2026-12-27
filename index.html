@@ -310,9 +310,8 @@
   /* --- drum-kit parts: shown only for a song that has them --- */
   .stem-note { margin-left: auto; font-size: 0.56rem; font-weight: 800; letter-spacing: 0.04em; color: #8a8a8a; text-transform: uppercase; }
   /* A stem the song does not have collapses to its heading; it still takes a dropped audio file. */
-  .stem-card.absent { opacity: 0.6; align-self: start; padding-bottom: 8px; }
-  .stem-card.absent > :not(.card-head) { display: none; }
-  .stem-card.absent .card-head { margin-bottom: 0; }
+  .stem-card.absent { opacity: 0.6; }
+  .stem-card.absent > :not(.card-head):not(.ss-slots) { visibility: hidden; }   /* the slots stay in line with the others */
   .stem-card.drop-over { outline: 2px dashed #0f8; outline-offset: -2px; }
   /* --- LED button + panel (Pd rig's LED panel) --- */
   .led-btn { display: flex; align-items: center; justify-content: center; gap: 5px; }
@@ -885,7 +884,7 @@
     <div class="panel-title">Stems &mdash; drag dial to place &middot; ARM = follows rotate</div>
     <div class="stem-grid" id="stemGrid"></div>
     <div class="quick-row">
-      <button id="addStemBtn" title="Add a stem that plays a sound input (a mic, a CD player, another program) or audio from a link (YouTube...)">+ Add stem (live input / online)</button>
+      <button id="addStemBtn" title="Add a stem that plays a sound input (a mic, a CD player, another program) or audio from a link (YouTube...)">+ Add stem</button>
     </div>
     <div class="quick-row">
       <button id="selectAllBtn">Arm All</button>
@@ -1147,8 +1146,9 @@
 <script src="js/dj.js"></script>
 <script src="js/djweb.js"></script>
 <script src="js/djui.js"></script>
-<script src="js/decks.js"></script>
-<script src="js/deckui.js"></script>
+<script src="js/session.js"></script>
+<script src="js/sources.js"></script>
+<script src="js/sessionui.js"></script>
 <script src="js/stageui.js"></script>
 <script src="js/app.js"></script>
 </body>

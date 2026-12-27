@@ -71,7 +71,8 @@
       this.offset = 0; this.startedAt = 0;
       this.next = null;                    // { song, onSwap, sources, when }: follows without a gap (queueSong)
       this.layerGain = { song: {}, live: {} };
-      this.layers = {};                    // stem -> a deck's sound along with the song (setLayer)
+      this.layers = {};                    // a player's name -> a sound along with the song (setLayer)
+      this.routes = {};                    // input stem -> the stem its link and instrument are heard on (routeInput)
       this.onEnded = null;
       this.onStateChange = null;
       this.recorder = null;
@@ -777,7 +778,7 @@
 
     // Can this stem be making a sound right now: the song, an external input, its online audio, Live separate.
     // instrument(stem), given by the page: is the synthesiser on it sounding (synthweb.js).
-    sounding(stem) { return this.playing || !!this.live[stem] || this.sepFeeds(stem) || (this.onlinePlaying(stem) && !this.sepTakes(stem)) || (!!this.instrument && this.instrument(stem)); }
+    sounding(stem) { return this.playing || !!this.live[stem] || this.sepFeeds(stem) || (this.onlinePlaying(stem) && !this.sepTakes(stem)) || (!!this.instrument && this.instrument(stem)) || Object.keys(this.routes).some((j) => this.routes[j] === stem && (this.onlinePlaying(j) || (!!this.instrument && this.instrument(j)))); }
 
     // RMS of the newest 512 samples of the stem's own (pre-fader) mono mix,
     // as env~ reports it: dB with 100 = full scale, 0 for silence. Read once
@@ -855,12 +856,7 @@
       if (this.ctx) for (const s of this.stems) this._applyLevel(s, false);
     }
     _unfade(stem) { if (this.fade) delete this.fade.from[stem]; }
-    _gain(stem) { return this.silent(stem) || (this.ducked && this.ducked.has(stem)) ? 0 : this.volume[stem]; }
-    // Stems of the song that a deck's stems stand in for (js/decks.js); their mute buttons know nothing of it.
-    duck(stems) {                            // gradually, as everything
-      const was = this.ducked || new Set(); this.ducked = new Set(stems);
-      if (this.ctx) for (const s of this.stems) if (this.nodes[s] && was.has(s) !== this.ducked.has(s)) this._applyLevel(s, false, 0.1);
-    }
+    _gain(stem) { return this.silent(stem) ? 0 : this.volume[stem]; }
     _gainNow(stem) {
       const to = this._gain(stem), from = this.fade ? this.fade.from[stem] : undefined;
       return from === undefined ? to : from + (to - from) * Math.min(1, (performance.now() - this.fade.at) / this.fade.ms);
@@ -1118,7 +1114,7 @@
       let o = this.online[stem];
       if (!o) {
         const g = this.ctx.createGain(); g.gain.value = 1;
-        g.connect(this.sepTakes(stem) ? this.sep.unit.input : this.nodes[stem].input);
+        g.connect(this.sepTakes(stem) ? this.sep.unit.input : this.feed(stem));
         o = this.online[stem] = { buffer: null, src: null, gain: g, loop: true, level: 1, onended: null };
       }
       return o;
@@ -1215,7 +1211,13 @@
     _routeOnline(stem) {
       const o = this._online(stem);
       o.gain.disconnect();
-      o.gain.connect(this.sepTakes(stem) ? this.sep.unit.input : this.nodes[stem].input);
+      o.gain.connect(this.sepTakes(stem) ? this.sep.unit.input : this.feed(stem));
+    }
+    // Where an input stem's link and instrument go in: its own, or that of the stem they are lent to (js/sources.js; the rig's 390+j).
+    feed(stem) { const n = this.nodes[stem]; if (!n.feed) { n.feed = this.ctx.createGain(); n.feed.connect(this.nodes[this.routes[stem] || stem].input); } return n.feed; }
+    routeInput(stem, to) {
+      if ((this.routes[stem] || stem) === to) return; if (to === stem) delete this.routes[stem]; else this.routes[stem] = to;
+      const n = this.nodes && this.nodes[stem]; if (n && n.feed) { n.feed.disconnect(); n.feed.connect(this.nodes[to].input); }
     }
     // Whatever plays an input goes over to the newly opened one.
     _replaceInput(deviceId, was, input) {
@@ -1375,19 +1377,21 @@
       this._changed();
     }
 
-    /* The Decks (js/decks.js; the rig's 270+k / 275+k): a sound as long as the song, played on a stem along with it,
-       wherever the song is. A layer belongs to the song it was made for. What it played before goes on until the new one is there.
+    /* What a slot plays along with the song (js/session.js; the rig's 360+v / 370+v / 380+v): a sound as long as the song, by a
+       player of that name on the stem `to`, wherever the song is. It belongs to the song it was made for. What the player had before
+       goes on until the new one is there. '@sep': into the separator.
        buffer: an AudioBuffer, or one that is still being made (js/decklive.js): { rate, length, parts: [{ at, buffer }] }, filled by addPart;
        its parts overlap a little and are added up. */
-    setLayer(stem, buffer, sec = FADE.join) {
-      const was = this.layers[stem]; if (!was && !buffer) return;
+    setLayer(name, buffer, sec = FADE.join, to = null) {
+      const was = this.layers[name]; if (!was && !buffer) return;
       let l = was;
-      if (!l) { l = this.layers[stem] = { buffer: null, song: null, src: null, gain: this.ctx.createGain(), early: 0 }; l.gain.gain.value = 0; if (stem === '@sep') { l.early = SSLiveSeparator.DELAY_S; l.gain.gain.value = 1; l.gain.connect(this.sep.unit.input); } else l.gain.connect(this.nodes[stem].input); }
+      if (!l) { l = this.layers[name] = { buffer: null, song: null, src: null, gain: this.ctx.createGain(), early: 0, to: null }; l.gain.gain.value = 0; if (name === '@sep') { l.early = SSLiveSeparator.DELAY_S; l.gain.gain.value = 1; l.gain.connect(this.sep.unit.input); } }
       this._stopLayer(l, sec); l.buffer = buffer; l.song = buffer ? this.song : null;
+      if (to && l.to !== to) { l.gain.disconnect(); l.gain.connect(this.nodes[to].input); l.to = to; }
       if (buffer && this.playing) this._startLayer(l, sec * 0.35);
     }
-    setLayerGain(stem, gain, ms) {
-      const l = this.layers[stem]; if (!l) return;
+    setLayerGain(name, gain, ms) {
+      const l = this.layers[name]; if (!l) return;
       const g = l.gain.gain, t = this.ctx.currentTime; g.cancelScheduledValues(t); g.setTargetAtTime(gain, t, Math.max(0.001, ms / 3000));
     }
     // One part of it more, from sample `at` on.

@@ -10,7 +10,8 @@
 //        move   the bar of the base the guest's first bar goes on       tune    semitones to move the guest by (-2..2)
 //        cells  the bars it is heard in, one character a bar            entry   the guest's bar it comes in with
 //        score, parts   0..1: how well it goes; a part that cannot be told is null
-//   rank(base, guests, near)   guests: [{ name, info }] -> { name: { vocals: {score, tune, stems, parts, loose}, other, drums } }
+//   rank(base, guests, near)   guests: [{ name, info }] -> { name: { vocals: {score, tune, stems, parts, loose, change, at}, other, drums, bass, guitar, piano } }
+//        at: the bars at which it would come in
 //   camelot(key)   -> '8A': the DJ's number for a key. The same, a neighbour or the other letter go together.
 //
 // Notes: in each bar the guest's notes beside what is still heard of the base (its own such stems are silent meanwhile):
@@ -144,13 +145,14 @@
   const LOW = 0.35, HIGH = 0.95;
 
   // What each song of a library could bring to this one. near(beat, beat) -> { r, f }
-  const KINDS = [['vocals'], ['other', 'guitar', 'piano'], ['drums']];
+  const KINDS = [['vocals'], ['other', 'guitar', 'piano'], ['drums'], ['bass'], ['guitar'], ['piano']];
+  const comes = (cells) => { const l = []; for (const m of cells.matchAll(/1+/g)) l.push(m.index); return l.slice(0, 8); };
   function rank(base, guests, near) {
     const out = {};
     for (const { name, info } of guests) {
       const to = near(base.beat, info.beat), got = out[name] = {};
       for (const kind of KINDS) { const have = kind.filter((s) => info.facts.stems[NAMES.indexOf(s)] >= 0.15); if (!have.length || have[0] !== kind[0] || info.facts.stems[NAMES.indexOf(kind[0])] < 0.2) continue;
-        const { score, tune, parts, cells } = match(base, info, have, to); if (cells.includes('1')) got[kind[0]] = { score, tune, stems: have, parts, loose: !!(base.beat.at || info.beat.at), change: Math.round(1e4 * (to.r - 1)) / 1e4 }; }
+        const { score, tune, parts, cells } = match(base, info, have, to); if (cells.includes('1')) got[kind[0]] = { score, tune, stems: have, parts, loose: !!(base.beat.at || info.beat.at), change: Math.round(1e4 * (to.r - 1)) / 1e4, at: comes(cells) }; }
     }
     return out;
   }

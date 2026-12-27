@@ -7,7 +7,7 @@
 //      -> { audio: { vocals: [L, R] }, end, shift, bpm }     throws, in words for the user, if they do not fit
 //   (src and m: a song as djmix reads it and what its measure() found; end: when the guest's groove is over, or null)
 //
-// For the Decks (decks.js), where stems of other songs play along with a song that stays as it is:
+// For the slots (session.js), where stems of other songs play along with a song that stays as it is:
 //   look(src, m)   -> { info, wave }: all there is to know of a song in one pass. info (JSON): facts, m, rms, key, frames,
 //                     rate, beat { P, edge } (a beat that is not steady is followed: then also at: [when each bar starts]),
 //                     n bars, loud [stem][bar]. wave: WAVE_RATE x 3 bytes a second (low, mid, high)
@@ -15,6 +15,7 @@
 //   place(base, guest, stems, { avoid, from, soon, at })   -> { move, cells, tune, score, parts } (djmatch.js match): infos in; soon: from bar `from` on, as somebody
 //                     asked for it, rather than where it goes best; the bar of the base the guest's first bar goes
 //                     on, and the bars it is heard in ('0110..', one character a bar)
+//   span(base, guest, stems, move)   -> { first, last, on }: from which bar of the base to which there is something of it, and where
 //   layer({ base, guest: { src, info }, stems, move, tune })   -> { audio: [L, R], shift, change, loose }: as long as the base.
 //                     Any two songs go together here, however far apart their tempi are (loose: a beat had to be followed)
 //
@@ -297,6 +298,14 @@
   // What goes where, and in which key: djmatch.js.
   const place = (base, guest, stems, o) => T.match(base, guest, stems, Object.assign({}, o, nearest(base.beat, guest.beat)));
 
+  // From which bar of the base on, and up to which, something of these stems is heard if the guest's first bar lies at `move`;
+  // on: in which of the base's bars, one character each.
+  function span(base, info, stems, move) {
+    const { f } = nearest(base.beat, info.beat), idx = stems.map((s) => M.STEMS.indexOf(s)).filter((i) => i >= 0), l = new Float32Array(info.n); for (let b = 0; b < info.n; b++) { let e = 0; for (const s of idx) e += info.loud[s][b] ** 2; l[b] = Math.sqrt(e); }
+    const top = [...l].sort((p, q) => q - p)[Math.floor(info.n * 0.05)] || 0, m = Math.max(1, Math.floor(info.n / f)), on = Array.from({ length: m }, (_, b) => { const a = Math.floor(b * f), z = Math.max(a + 1, Math.floor((b + 1) * f)); for (let i = a; i < z; i++) if (l[i] > 0.1 * top) return true; return false; }), a = Math.max(0, on.indexOf(true)), z = on.lastIndexOf(true) + 1 || m;
+    return { first: a + move, last: z + move, on: Array.from({ length: base.n }, (_, b) => (on[b - move] ? '1' : '0')).join('') };
+  }
+
   function layer({ base, guest, stems, move, tune }) {
     const B = base.beat, G = guest.info.beat, { r, f } = nearest(B, G), src = guest.src, idx = stems.map((s) => M.STEMS.indexOf(s)).filter((i) => i >= 0), loose = !!(B.at || G.at), near = Math.abs(Math.log(r)) <= Math.log(1 + MAX_STRETCH);
     const frames = base.frames, L = new Float32Array(frames), R = new Float32Array(frames), zero = barTime(B, move), shift = idx.some((s) => s !== 1) ? (Number.isInteger(tune) ? tune : shiftFor(base.key, guest.info.key)) : 0;
@@ -322,7 +331,7 @@
     return Object.assign(p, { cells: null, tune: Number.isInteger(o.tune) ? o.tune : p.tune });
   }
 
-  const api = { placed, measured, asDrums, kicked, waveOf, WAVE_RATE, PHRASE, look, follow, barTime, barOf, audible, nearest, place, layer, waveOfPair, MAX_STRETCH, facts, Ear, mash, fit, shorten, steady, shiftFor, stretch, resample };
+  const api = { placed, span, measured, asDrums, kicked, waveOf, WAVE_RATE, PHRASE, look, follow, barTime, barOf, audible, nearest, place, layer, waveOfPair, MAX_STRETCH, facts, Ear, mash, fit, shorten, steady, shiftFor, stretch, resample };
   if (node) module.exports = api; else root.SSDJMash = api;
   if (worker) root.onmessage = ({ data: d }) => {
     if (d.op === 'measure') {                      // from the drums' two ends
@@ -333,7 +342,7 @@
       try {
         const { st, rate, frames } = d.src, src = { rate, frames, read(ch, from, n, out) { out.fill(0, 0, n); const s = st[ch >> 1]; if (!s) return; const x = s[ch & 1], a = Math.max(0, from), b = Math.min(x.length, from + n); if (b > a) out.set(x.subarray(a, b), a - from); } };
         if (d.op === 'look') { const r = look(src, d.m || measured(src, {}), d.beat); const back = d.keep ? st : null; root.postMessage({ ok: Object.assign(r, { st: back }) }, [...new Set([r.wave.buffer, ...(back || []).filter(Boolean).flat().map((a) => a.buffer)])]); return; }
-        const p = placed(d.base, d.info, d.stems, d), r = layer({ base: d.base, guest: { src, info: d.info }, stems: d.stems, move: p.move, tune: p.tune }), wave = waveOfPair(r.audio, d.base.rate);
+        const p = placed(d.base, d.info, d.stems, d), r = layer({ base: d.base, guest: { src, info: d.info }, stems: d.stems, move: p.move, tune: p.tune }), wave = waveOfPair(r.audio, d.base.rate); Object.assign(p, span(d.base, d.info, d.stems, p.move));
         root.postMessage({ ok: Object.assign(p, r, { wave }) }, [r.audio[0].buffer, r.audio[1].buffer, wave.buffer]);
       } catch (e) { root.postMessage({ no: e.message }); }
     } else if (d.op === 'mash') {
