@@ -35,7 +35,7 @@
 (function () {
   'use strict';
   const node = typeof module !== 'undefined' && module.exports, SC = node ? require('./djscout.js') : window.SSDJScout, M = node ? require('./djmix.js') : window.SSDJMix, T = node ? require('./djmatch.js') : window.SSDJMatch;
-  const TICK_MS = 20, LEAD_S = 0.02, IN_MS = 90, OUT_MS = 90, SOON_S = 12, ROWS = 6, MAX_SLOTS = 24, CLIP = 16, MAX_REMIXES = 200, MAX_SETS = 300, MOST = 40, ALL = M.STEMS.length;
+  const TICK_MS = 20, LEAD_S = 0.02, IN_MS = 90, OUT_MS = 90, SOON_S = 12, ROWS = 4, MAX_SLOTS = 24, CLIP = 16, MAX_REMIXES = 200, MAX_SETS = 300, MOST = 40, ALL = M.STEMS.length;
   const KIT = ['kick', 'snare', 'toms', 'hihat', 'ride', 'crash'], SPLIT = ['vocals', 'drums', 'bass', 'other'], QUANTS = [0, 0.25, 1, 4, 8], FIXED = new Set(['song', 'none']);
   const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v)), KEYS = ['C', 'C#', 'D', 'Eb', 'E', 'F', 'F#', 'G', 'Ab', 'A', 'Bb', 'B'], cut = (s, n) => String(s || '').trim().slice(0, n);
   const NEAR = 0.12, tempoWord = (c) => (Math.abs(c) < 0.004 ? 'same tempo' : `tempo changed by ${Math.max(1, Math.round(Math.abs(c) * 100))}%`), tuneWord = (t) => (t ? [`key moved by ${Math.abs(t) === 1 ? 'a semitone' : 'two semitones'}`] : []);

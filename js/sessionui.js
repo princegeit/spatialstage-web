@@ -8,6 +8,7 @@
 //     page.library() async          wave(id) async Uint8Array, 150 x 3 a second          stemWaves(id) async: { stem: Uint8Array }, 30 a second
 //     page.instruments [{ id, name }]    devices() [{ value, label }]    askDevices() or null    live() [{ title, sub, src }]
 //     page.settings(stem, slot)     what else can be set of this source       music   { list, browse, add, remove, pick, again }
+//     level(s)   how loud that stem is now, 0..1: what comes in live is drawn from it
 //     page.add   the button that adds a stem        page.changed()
 (function () {
   'use strict';
@@ -25,11 +26,12 @@
   .ss-say { margin: 0 0 8px; font-size: .78rem; color: #ffcf8a; } .ss-say[hidden] { display: none; }
   #stemCol .stem-grid { display: flex; gap: 10px; overflow-x: auto; align-items: stretch; padding-bottom: 6px; scrollbar-width: thin; scrollbar-color: rgba(255,255,255,.25) transparent; } #stemCol .stem-grid[hidden] { display: none; } .stem-grid > .stem-card { flex: 1 0 148px; max-width: 280px; }
   .stem-card.absent:not(:has(.ss-slot)) { display: none; } .ss-slots { margin: 6px 0 4px; } .ss-slot, .ss-scene { height: 34px; margin-top: 4px; box-sizing: border-box; border-radius: 5px; border: 1px solid transparent; }
-  .ss-slot { display: flex; background: #111113; overflow: hidden; touch-action: pan-y; } .ss-go { width: 30px; flex: none; padding: 0; border: 0; background: #2a2a2f; color: #bbb; font-size: .72rem; cursor: pointer; } .ss-go:disabled { cursor: default; } .ss-go:hover:not(:disabled) { color: #fff; background: #3a3a40; }
+  .ss-slot { display: flex; background: none; overflow: hidden; touch-action: pan-y; } .ss-go { width: 30px; flex: none; padding: 0; border: 0; background: #2a2a2f; color: #bbb; font-size: .72rem; cursor: pointer; } .ss-go:disabled { cursor: default; } .ss-go:hover:not(:disabled) { color: #fff; background: #3a3a40; }
   .ss-slot .b { position: relative; flex: 1; min-width: 0; padding: 0 6px; display: flex; flex-direction: column; justify-content: center; line-height: 1.18; font-size: .74rem; color: #eee; } .ss-slot .b > span, .ss-slot small { position: relative; display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; text-shadow: 0 0 3px #000, 0 0 3px #000; } .ss-slot small { font-size: .62rem; color: #b8b8be; } .ss-slot small.bad { color: #ff9d8a; } .ss-slot small b { color: #0f8; }
-  .ss-slot canvas { position: absolute; inset: 0; width: 100%; height: 100%; opacity: .42; } .ss-slot.full .b { background: color-mix(in srgb, currentColor 14%, #111); cursor: grab; } .ss-slot.full { color: inherit; } .ss-slot.on { border-color: currentColor; } .ss-slot.on .ss-go, .ss-h .ss-go.on { background: var(--c); color: #111; } .ss-slot .empty { color: #77777d; }
+  .ss-slot.full .b { background: color-mix(in srgb, currentColor 14%, #111); cursor: grab; } .ss-slot.full { color: inherit; } .ss-slot.on { border-color: currentColor; } .ss-slot.on .ss-go, .ss-h .ss-go.on { background: var(--c); color: #111; }
   .ss-go.next { animation: ssNext .4s steps(2, jump-none) infinite alternate; } @keyframes ssNext { to { background: #fff; color: #111; } } .ss-slot .m, .ss-slot .a { flex: none; width: 24px; padding: 0; border: 0; background: none; color: #aaa; font-size: .95rem; cursor: pointer; } .ss-slot .m:hover, .ss-slot .a:hover { background: rgba(255,255,255,.14); color: #fff; }
-  .ss-slot.pick { border: 1px dashed currentColor; } .ss-slot.pick .a { border-left: 1px solid #333; background: #222226; color: #ddd; } .ss-slot.pick .a:hover, .ss-slot.pick .ss-go:hover, .ss-pickrow .ss-h button:hover { background: #0f8; color: #052; }
+  .ss-slot.pick { border: 1px dashed currentColor; background: #111113; } .ss-slot.pick .a { border-left: 1px solid #333; background: #222226; color: #ddd; } .ss-slot.pick .a:hover, .ss-slot.pick .ss-go:hover, .ss-pickrow .ss-h button:hover { background: #0f8; color: #052; }
+  .ss-carry .ss-slot:not(.full):not(.pick) { border: 1px dashed #55555c; }
   .ss-hint .ss-slot:not(.full) { border: 1px dashed currentColor; background: color-mix(in srgb, currentColor 12%, #111); } .ss-over { outline: 2px solid #fff !important; outline-offset: -1px; }
   .ss-scenes { order: 2; position: sticky; right: 0; flex: 0 0 116px; z-index: 3; background: #1b1b1e; border-left: 1px solid #333; padding: 0 8px; font-size: .74rem; } .ss-scenes h3 { margin: 10px 0 0; font-size: .74rem; font-weight: 600; color: #a8a8ad; } .ss-scenes .pad { overflow: hidden; } .ss-scene { display: block; width: 100%; background: #2a2a2f; color: #ddd; text-align: left; padding: 0 8px; font: inherit; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } .ss-scene:hover { background: #3a3a40; }
   @media (prefers-reduced-motion: reduce) { .ss-go.next { animation: none; outline: 1px dashed #fff; outline-offset: -2px; } }
@@ -38,7 +40,7 @@
   .ss-row { --c: #888; display: flex; border-bottom: 1px solid #2c2c30; } .ss-h { position: sticky; left: 0; z-index: 4; flex: none; width: ${HEAD}px; box-sizing: border-box; display: flex; align-items: center; gap: 5px; padding: 0 6px; background: #1c1c1f; border-left: 4px solid var(--c); font-size: .76rem; min-width: 0; }
   .ss-h .t { flex: 1; color: var(--c); font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .ss-h .s { flex: 1; min-width: 0; color: #ccc; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: grab; } .ss-h .s b { color: #0f8; } .ss-h .hand { font-size: .64rem; color: #ffb86b; }
   .ss-h button { border: 0; border-radius: 4px; background: #3a3a3e; color: #ccc; font: inherit; font-size: .64rem; font-weight: 700; padding: 5px 6px; cursor: pointer; } .ss-h button.mute[aria-pressed="true"] { background: #c0392b; color: #fff; } .ss-h .tw { background: none; width: 18px; padding: 0; font-size: .85rem; } .ss-h .ss-go { width: 26px; height: 24px; padding: 0; background: #2a2a2f; } .ss-h .x { background: none; font-size: .9rem; color: #999; padding: 2px 4px; }
-  .ss-lane { position: relative; flex: 1; height: 58px; background: #101012; overflow: hidden; } .ss-sub .ss-lane { height: 36px; } .ss-lane .grid { position: absolute; top: 0; bottom: 0; width: 1px; background: #2a2a2e; } .ss-lane.off > .ss-clip { filter: grayscale(1); opacity: .4; }
+  .ss-lane { position: relative; flex: 1; height: 58px; background: #101012; overflow: hidden; } .ss-sub .ss-lane { height: 36px; } .ss-lane .grid { position: absolute; top: 0; bottom: 0; width: 1px; background: #2a2a2e; } .ss-lane.off > .ss-clip { filter: grayscale(1); opacity: .4; } .ss-lane.heard > .ss-clip { opacity: .14; } .ss-lane > .ss-live { position: absolute; top: 3px; bottom: 3px; left: 0; height: calc(100% - 6px); pointer-events: none; }
   .ss-clip { position: absolute; top: 2px; bottom: 2px; box-sizing: border-box; border: 1px solid var(--c); border-radius: 4px; overflow: hidden; background: color-mix(in srgb, var(--c) 20%, #111); cursor: grab; touch-action: none; } .ss-clip.song { border-color: transparent; background: color-mix(in srgb, var(--c) 7%, #111); cursor: default; touch-action: auto; pointer-events: none; } .ss-clip canvas { position: absolute; left: 0; top: 0; width: 100%; height: 100%; } .ss-clip span { position: absolute; left: 5px; top: 1px; right: 4px; font-size: .68rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-shadow: 0 0 3px #000, 0 0 3px #000, 0 0 3px #000; } .ss-clip .e { position: absolute; top: 0; bottom: 0; width: 8px; cursor: ew-resize; } .ss-clip .e.r { right: 0; } .ss-clip:hover .e { background: rgba(255,255,255,.22); }
   .ss-clip .x { position: absolute; right: 9px; top: 1px; border: 0; border-radius: 3px; background: #000b; color: #fff; padding: 0 6px; cursor: pointer; opacity: 0; } .ss-clip:hover .x, .ss-clip .x:focus-visible { opacity: 1; } @media (hover: none) { .ss-clip .x { opacity: 1; } }
   .ss-pickrow .ss-clip { border-style: dashed; border-width: 2px; background: #101012e6; cursor: grab; } .ss-pickrow canvas { opacity: .3; } .ss-pickrow .ss-clip span b { color: #0f8; } .ss-best { position: absolute; top: 0; bottom: 0; border: 2px dashed #0f8; background: #0f82; color: #0f8; font-size: .66rem; padding: 2px 4px; pointer-events: none; box-sizing: border-box; overflow: hidden; }
@@ -59,6 +61,8 @@
   `;
   const headWide = () => (window.innerWidth <= 899 ? 128 : HEAD);
 
+  const LIVE_RATE = 20, ROLL = 240, isLive = (x) => x.kind !== 'song' && x.kind !== 'clip';      // levels a second; how many of them move by
+
   class SessionUI {
     constructor(page) {
       this.page = page; this.view = null; this.lib = {}; this.waves = new Map(); this.last = new Map(); this.sig = {}; this.mode = pref('view', 'session') === 'arrangement' ? 'arrangement' : 'session'; this.zoom = clamp(pref('zoom', 0), 0, ZOOM.length - 1); this.closed = new Set(pref('closed', [])); this.open = new Set(); this.tab = 'sources'; this.mus = null; this.carry = null;
@@ -68,6 +72,7 @@
         if (e.key !== 'Tab' || e.shiftKey || e.ctrlKey || e.altKey || e.metaKey || e.defaultPrevented || (e.target.closest && e.target.closest('input, textarea, select, .ss-pop, .ss-to, #startOverlay')) || !page.panel.offsetParent) return; e.preventDefault(); this._mode(this.mode === 'session' ? 'arrangement' : 'session');
       });
       addEventListener('pointerdown', (e) => { if (this.pop && !this.pop.contains(e.target)) this._closePop(); if (this.to && !this.to.contains(e.target)) this._closeTo(); }, true);
+      this.heard = {}; this.heardOf = null; this.was = null; setInterval(() => { if (!document.hidden) this._listen(); }, 1000 / LIVE_RATE);
       new ResizeObserver(() => { if (this.mode === 'arrangement') { this.sig.arr = ''; this._soon(); } else this._align(); }).observe(page.panel);
     }
     send(m) { this.page.send(m); }
@@ -129,19 +134,19 @@
       const v = this.view;
       for (const s of v.order) {
         const card = this.page.card(s), box = card && card.querySelector('.ss-slots'), t = v.stems[s]; if (!box) continue; box.style.setProperty('--c', this.page.colour(s));
-        const input = !(t.slots[0] && t.slots[0].kind === 'song'), sig = JSON.stringify([t.slots.map((x) => x && [x.id, x.title, x.part, x.busy, x.say, x.error, x.why, x.wave]), t.pick, v.rows, v.wave]);
+        const sig = JSON.stringify([t.slots.map((x) => x && [x.id, x.title, x.part, x.busy, x.say, x.error, x.why]), t.pick, v.rows]);
         if (sig !== this.sig['c' + s] && !(this.carry && this.carry.from === 'slot')) {
           this.sig['c' + s] = sig; box.textContent = ''; let pick = t.pick;
           for (let i = 0; i < v.rows; i++) {
             const x = t.slots[i], r = h('div', 'ss-slot'), b = h('div', 'b'); r.dataset.s = s; r.dataset.i = i;
             if (x) {
-              r.classList.add('full'); r.dataset.id = x.id; const name = this._titleOf(s, x), go = button('ss-go', '▶', () => this.send({ press: { stem: s, id: x.id } })), cv = h('canvas'), w = this._slotWave(s, x); go.dataset.name = `${name} on ${this.page.title(s)}`; cv.width = 130; cv.height = 34; if (w) this._draw(cv, w.w, this.page.colour(s), w.at);
-              b.append(cv, h('span', '', name)); const say = x.error || x.say || (x.busy ? 'Getting it ready' : ''); if (say) b.append(h('small', x.error ? 'bad' : '', say)); b.title = [name, say, x.why].filter(Boolean).join('\n'); r.append(go, b);
+              r.classList.add('full'); r.dataset.id = x.id; const name = this._titleOf(s, x), go = button('ss-go', '▶', () => this.send({ press: { stem: s, id: x.id } })); go.dataset.name = `${name} on ${this.page.title(s)}`;
+              b.append(h('span', '', name)); const say = x.error || x.say || (x.busy ? 'Getting it ready' : ''); if (say) b.append(h('small', x.error ? 'bad' : '', say)); b.title = [name, say, x.why].filter(Boolean).join('\n'); r.append(go, b);
               if (x.kind !== 'song') { const m = button('m', '⋯', () => this._pop(m, s, x.id), `${name}: volume, settings, take it out`); r.append(m); r._src = this._srcOf(x); }
             } else if (pick) {
               const p = pick; pick = null; r.classList.add('pick'); const go = button('ss-go', '▶', () => this.send({ pick: { stem: s, how: 'start' } }), `Take ${p.title} and start it`), sm = h('small'); sm.append(h('b', '', 'DJ ' + Math.round(p.score * 100) + '% '), p.why); b.append(h('span', '', p.title), sm); b.title = `${p.title}: ${p.why}`; r._src = { kind: 'clip', name: p.name, title: p.title, part: s };
               r.append(go, b, button('a', '+', () => this.send({ pick: { stem: s, how: 'add' } }), 'Add it to this slot')); if (p.more) r.append(button('a', '›', () => this.send({ pick: { stem: s, how: 'next' } }), 'Recommend another one'));
-            } else { const go = h('button', 'ss-go'); go.disabled = true; go.setAttribute('aria-hidden', 'true'); b.append(h('span', 'empty', i || input ? 'drop here' : '')); r.append(go, b); }
+            } else r.append(b);      // nothing in it: only seen while something is dragged
             box.append(r);
           }
         }
@@ -149,10 +154,6 @@
       }
       const n = v.rows; if (this.sceneRows !== n) { this.sceneRows = n; this.scenes.querySelectorAll('.ss-scene').forEach((e) => e.remove()); for (let i = 0; i < n; i++) { const b = button('ss-scene', '▶ ' + (i ? 'Scene ' + (i + 1) : 'The song'), () => this.send({ scene: i }), i ? `Start everything in row ${i + 1}` : 'Every stem from the song'); b.dataset.scene = i; this.scenes.append(b); } }
       if (this.scenes.parentNode !== this.page.grid || this.page.grid.lastChild !== this.scenes) this.page.grid.append(this.scenes); this._align();
-    }
-    _slotWave(s, x) {
-      const v = this.view; if (!v.beat) return null; if (x.kind === 'song') { const w = this._wave(v.wave, s); return w && { w, at: (q) => q * v.length }; }
-      const l = x.wave ? x : this.last.get(x.id), w = l && this._wave(l.wave); return w ? { w, at: (q) => this._time(l.first + q * Math.max(1, Math.min(l.len || 8, 16))) } : null;
     }
     _scenes() { const e = this.scenes = h('div', 'ss-scenes'); e.setAttribute('role', 'group'); e.setAttribute('aria-label', 'Scenes: a row on all stems'); e.append(h('h3', '', 'Scenes'), h('div', 'pad')); }
     // The rows of the scenes beside those of the slots.
@@ -187,7 +188,7 @@
       const v = this.view; if (!v || this.moving || (this.carry && this.carry.from === 'slot')) return; const box = this.arr, room = Math.max(320, box.clientWidth - headWide() - 2);
       const sig = JSON.stringify([room, this.zoom, [...this.closed], v.song, v.beat, v.length, v.wave, v.order.map((s) => [v.stems[s].slots.map((x) => x && [x.id, x.title, x.part, x.wave, x.error, x.busy]), v.stems[s].clips, v.stems[s].pick])]);
       if (sig !== this.sig.arr) {
-        this.sig.arr = sig; this.wide = room * ZOOM[this.zoom]; const L = this.wide, box2 = document.createDocumentFragment(); this.goes = []; this.lanes = [];
+        this.sig.arr = sig; this.wide = room * ZOOM[this.zoom]; const L = this.wide, box2 = document.createDocumentFragment(); this.goes = []; this.lanes = []; this.lives = [];
         if (!v.beat || !v.length) { this.inner.textContent = ''; this.inner.append(h('div', 'ss-empty', !v.song ? 'Play a song from the Sources: its stems lie here along the time, and other sources can be dropped on them.' : v.state === 'ready' ? 'This song has no beat to go by, so nothing can be laid along it.' : v.why || 'Looking at this song: its beat, key and waveforms…')); this.head.remove(); return; }
         const n = v.beat.bars, barPx = L / v.length * 4 * v.beat.P, step = [1, 2, 4, 8, 16, 32, 64].find((x) => x * barPx > 38) || 64, lane = (s) => { const l = h('div', 'ss-lane'); l.style.flex = 'none'; l.style.width = L + 'px'; if (s) l.dataset.s = s; for (let b = 0; b < n; b += step) { const g = h('i', 'grid'); g.style.left = this._time(b) / v.length * L + 'px'; l.append(g); } return l; };
         const r0 = h('div', 'ss-row ss-ruler'), l0 = lane(); l0.title = 'Click: go there'; for (let b = 0; b < n; b += step) { const x = h('span', '', String(b + 1)); x.style.left = this._time(b) / v.length * L + 'px'; l0.append(x); } r0.append(h('div', 'ss-h'), l0); box2.append(r0);
@@ -201,10 +202,10 @@
             draw(e, d, c, (z) => { const b = z * q.bars, m = own ? own.first + (((q.from + b - own.first) % own.len) + own.len) % own.len : o.first + (b % (o.len || 16)); return this._time(m); });
             if (text) e.append(h('span', '', this._titleOf(s, x) + (q.error ? ' (' + q.error + ')' : q.busy ? ' (getting ready…)' : ''))); e.title = `${this._titleOf(s, x)}, bars ${q.from + 1} to ${q.from + q.bars}${q.error ? '\n' + q.error : ''}`; e.append(h('div', 'e l'), h('div', 'e r'), button('x', '×', () => this.send({ cut: { stem: s, id: q.id } }), 'Take it off the timeline')); l.append(e);
           };
-          const [, hd, l] = row(false), tw = button('tw', open ? '▾' : '▸', () => { if (open) this.closed.add(s); else this.closed.delete(s); keep('closed', [...this.closed]); this._paintArr(); }, (open ? 'Close ' : 'Open ') + this.page.title(s)); tw.setAttribute('aria-expanded', String(open)); const hand = h('span', 'hand'), mute = button('mute', 'MUTE', () => this.page.setMuted(s, !this.page.muted(s))); hd.append(tw, h('span', 't', this.page.title(s)), hand, mute); l.dataset.lane = s; songs(l, true); for (const q of t.clips) clip(l, q, true); this.lanes.push({ s, l, hand, mute });
+          const [, hd, l] = row(false), tw = button('tw', open ? '▾' : '▸', () => { if (open) this.closed.add(s); else this.closed.delete(s); keep('closed', [...this.closed]); this._paintArr(); }, (open ? 'Close ' : 'Open ') + this.page.title(s)); tw.setAttribute('aria-expanded', String(open)); const hand = h('span', 'hand'), mute = button('mute', 'MUTE', () => this.page.setMuted(s, !this.page.muted(s))); hd.append(tw, h('span', 't', this.page.title(s)), hand, mute); l.dataset.lane = s; songs(l, true); for (const q of t.clips) clip(l, q, true); this.lanes.push({ s, l, hand, mute }); this._liveLane(s, l, '', c);
           if (!open) continue;
           t.slots.forEach((x) => {
-            if (!x) return; const [, hd, l] = row(true), go = button('ss-go', '▶', () => this.send({ press: { stem: s, id: x.id } })), nm = h('span', 's', this._titleOf(s, x)); go.dataset.name = `${this._titleOf(s, x)} on ${this.page.title(s)}`; nm.title = [this._titleOf(s, x), x.error || x.why].filter(Boolean).join('\n'); hd.append(go, nm); this.goes.push({ s, id: x.id, go }); l.dataset.lane = s; this.lanes.push({ s, l });
+            if (!x) return; const [, hd, l] = row(true), go = button('ss-go', '▶', () => this.send({ press: { stem: s, id: x.id } })), nm = h('span', 's', this._titleOf(s, x)); go.dataset.name = `${this._titleOf(s, x)} on ${this.page.title(s)}`; nm.title = [this._titleOf(s, x), x.error || x.why].filter(Boolean).join('\n'); hd.append(go, nm); this.goes.push({ s, id: x.id, go }); if (isLive(x)) this._liveLane(s, l, x.id, c); l.dataset.lane = s; this.lanes.push({ s, l });
             if (x.kind === 'song') { nm.style.cursor = 'default'; songs(l, false); } else { nm._src = this._srcOf(x); l.dataset.src = x.id; l.title = 'Click: 16 bars of it here'; hd.append(button('x', '⋯', (e) => this._pop(e.currentTarget, s, x.id), 'Volume and settings'), button('x', '×', () => this.send({ out: { stem: s, id: x.id } }), `Take ${x.title} off this stem`)); for (const q of t.clips) if (q.src === x.id) clip(l, q, false); }
           });
           const p = t.pick; if (p) {
@@ -213,11 +214,41 @@
             if (p.from !== null) { const e = h('div', 'ss-clip'), x = h('span'); this._put(e, p.from, p.bars); x.append(h('b', '', Math.round(p.score * 100) + '% '), `${p.title} · ${p.why}`); x.style.maxWidth = 'none'; e.append(x); e.title = `${nm.title}, best at bar ${p.from + 1}`; e._src = nm._src; l.append(e); }
           }
         }
-        const top = box.scrollTop, left = box.scrollLeft; this.inner.textContent = ''; this.inner.style.width = headWide() + L + 'px'; this.inner.append(box2, this.head); box.scrollTop = top; box.scrollLeft = left;
+        this.lives.forEach((q) => this._liveAll(q)); const top = box.scrollTop, left = box.scrollLeft; this.inner.textContent = ''; this.inner.style.width = headWide() + L + 'px'; this.inner.append(box2, this.head); box.scrollTop = top; box.scrollLeft = left;
       }
       for (const { s, id, go } of this.goes || []) { const t = v.stems[s]; if (!t) continue; cls(go, 'on', t.cur === id); cls(go, 'next', t.next === id); this._goText(go, t.cur === id, go.dataset.name); }
-      for (const { s, l, hand, mute } of this.lanes || []) { const t = v.stems[s]; if (!t) continue; cls(l, 'off', t.hand !== null); if (hand) set(hand, t.hand === null ? '' : t.cur === 'none' ? 'stopped' : 'by hand'); if (mute) mute.setAttribute('aria-pressed', String(!!this.page.muted(s))); }
+      for (const { s, l, hand, mute } of this.lanes || []) { const t = v.stems[s]; if (!t) continue; cls(l, 'off', t.hand !== null); if (hand) cls(l, 'heard', !!this._liveOf(s)); if (hand) set(hand, t.hand === null ? '' : t.cur === 'none' ? 'stopped' : 'by hand'); if (mute) mute.setAttribute('aria-pressed', String(!!this.page.muted(s))); }
     }
+
+    /* ---- what comes in live has no waveform beforehand: it is drawn as it is heard ---- */
+
+    // The slot of that stem that is heard, if what it plays comes in live.
+    _liveOf(s) { const t = this.view.stems[s], x = t && t.slots.find((q) => q && q.id === t.cur); return x && isLive(x) ? x.id : null; }
+    // Along the song: where it plays, it stays as it was heard there. While the song stands still: the last seconds, moving by.
+    _listen() {
+      const v = this.view, p = this.page; if (!v || !p.level) return; const n = p.now(), runs = n.playing && v.length && v.song && v.song.name === n.name, name = v.song ? v.song.name + '|' + v.offset : '';
+      if (name !== this.heardOf) { this.heardOf = name; this.heard = {}; this.was = null; }
+      const at = runs ? Math.floor((n.position - (v.piece ? v.offset : 0)) * LIVE_RATE) : null, from = at !== null && this.was !== null && at >= this.was && at - this.was < LIVE_RATE ? this.was + 1 : at; this.was = at; this.moves = !runs;
+      for (const s of v.order) {
+        const id = this._liveOf(s), h1 = this.heard[s]; if (!id && !h1) continue; const l = id ? clamp(p.level(s), 0, 1) : 0, b = Math.round(l * l * 255), k = h1 || (this.heard[s] = { by: {}, roll: [] });
+        k.roll.push(b); if (k.roll.length > ROLL) k.roll.shift(); if (at === null || at < 0) continue; const size = Math.ceil(v.length * LIVE_RATE) + 1; if (at >= size) continue;
+        for (const q of ['', id]) if (q !== null) { const a = k.by[q] || (k.by[q] = new Uint8Array(size)); for (let i = Math.max(0, from); i <= at; i++) a[i] = b; }
+        if (this.mode === 'arrangement') for (const q of this.lives || []) if (q.s === s && (q.id === '' || q.id === id)) this._livePart(q, Math.max(0, from), at);
+      }
+      if (this.mode === 'arrangement') for (const q of this.lives || []) this._liveRoll(q);
+    }
+    _liveLane(s, l, id, colour) { const cv = h('canvas', 'ss-live'), roll = h('canvas', 'ss-live'); cv.width = Math.min(5000, Math.round(this.wide)); cv.height = 52; cv.style.width = this.wide + 'px'; roll.height = 52; roll.hidden = true; l.append(cv, roll); this.lives.push({ s, id, cv, roll, colour }); }
+    _liveAll(q) { const k = this.heard && this.heard[q.s], a = k && k.by[q.id]; if (a) this._livePart(q, 0, a.length - 1); }
+    _livePart(q, from, to) {
+      const a = this.heard[q.s].by[q.id], W = q.cv.width, H = q.cv.height, g = q.cv.getContext('2d'), k = W / (this.view.length * LIVE_RATE), x0 = Math.floor(from * k), x1 = Math.min(W - 1, Math.floor(to * k)); g.clearRect(x0, 0, x1 - x0 + 1, H); g.fillStyle = q.colour;
+      for (let x = x0; x <= x1; x++) { let m = 0; for (let i = Math.floor(x / k), e = Math.max(i + 1, Math.ceil((x + 1) / k)); i < e && i < a.length; i++) if (a[i] > m) m = a[i]; if (m) { const y = Math.max(1, m / 255 * H); g.fillRect(x, (H - y) / 2, 1, y); } }
+    }
+    _liveRoll(q) {
+      const k = this.heard[q.s], id = this._liveOf(q.s), on = this.moves && !!k && !!id && (q.id === '' || q.id === id); if (q.roll.hidden === on) { q.roll.hidden = !on; q.cv.hidden = on; } if (!on) return;
+      const W = Math.max(200, this.arr.clientWidth - headWide()), H = 52, n = ROLL, w = W / n; if (q.roll.width !== W) { q.roll.width = W; q.roll.style.width = W + 'px'; } const left = this.arr.scrollLeft + 'px'; if (q.roll.style.left !== left) q.roll.style.left = left;
+      const g = q.roll.getContext('2d'); g.clearRect(0, 0, W, H); g.fillStyle = q.colour; k.roll.forEach((b, i) => { const y = Math.max(1, b / 255 * H); g.fillRect(W - (k.roll.length - i) * w, (H - y) / 2, Math.max(1, w - 1), y); });
+    }
+
     // The line where the song is, and the view goes along with it, unless somebody has just moved it.
     _run() {
       if (this.running) return; this.running = true; const step = () => {

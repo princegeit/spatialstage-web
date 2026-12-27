@@ -208,7 +208,7 @@
         const w = host.dj(), j = w && w.stems && w.stems.find((q) => q.stem === base); what = j && j.from ? j.from : n.title; kind = j && j.from && j.from !== n.title ? 'other' : 'song'; how = j && j.to && j.to !== j.from ? '→ ' + j.to : n.playing ? '' : 'paused'; quiet = !n.playing;
       }
       const next = t && t.next && t.next !== t.cur && t.slots.find((q) => q && q.id === t.next); if (next) { how = 'next: ' + (next.kind === 'song' ? 'the song' : next.title) + (next.say ? ' (' + next.say + ')' : ''); if (!what) { what = 'Nothing yet'; quiet = true; } }
-      if (!what) { what = isIn ? 'Nothing yet' : why || 'No song loaded'; how = isIn ? 'drop a source below' : ''; quiet = true; }
+      if (!what) { what = isIn ? 'Nothing yet' : why || 'No song loaded'; how = ''; quiet = true; }
       else if (host.muted(s)) { how = 'muted'; quiet = warn = true; } else if (host.silent(s)) { how = 'silent: another stem is on solo'; quiet = warn = true; }
       return { what, how, kind, quiet, warn };
     }

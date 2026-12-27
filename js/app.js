@@ -3974,7 +3974,7 @@ function showSession() {
 const stemWavesOf = new WeakMap();      // song -> how loud each of its stems is
 sesWin = SSSessionUI.create({
   send: (m) => session.handle(m).catch((e) => toast(e.message, 4000)), panel: $('stemCol'), grid: stemGrid, card: (s) => (cards[s] ? cards[s].card : null), title: stemTitle, colour: (s) => STEM_COLOR[s],
-  muted: (s) => mutedStems.has(s), setMuted: (s, on) => setMuted(s, on, true), add: addStemBtn,
+  muted: (s) => mutedStems.has(s), setMuted: (s, on) => setMuted(s, on, true), add: addStemBtn, level: (s) => engine.levelOf(s),
   library: () => session.library(), wave: async (id) => { const w = deckWaves.get(id); if (!w) throw new Error('gone'); return w; },
   stemWaves: async () => {
     const song = engine.song; if (!song) throw new Error('no song'); if (stemWavesOf.has(song)) return stemWavesOf.get(song); const out = {};
