@@ -27,7 +27,7 @@
 //       left: seconds to the end, in the last song; room: seconds left to change what follows, or null }
 //     options after: that mix goes on differently, songs[0] being the one of it that plays. join: songs[0] is the
 //     ordinary song that plays now. start() then rejects with .late if there was not enough time.
-//   facts()          optional: { of(name) -> djmash.js facts or null, done, total }      ideas()   optional: djscout.js
+//   facts()          optional: { of(name) -> djmash.js facts or null, done, total }      ideas(), off()   optional: djscout.js
 //   brain(), ask(text)   optional: somebody other than Gemini who answers: handle({ answer: text }) in reply
 //
 // Without mix (or for one song) the songs follow each other: out over the last 4 bars of one song's drums, in
@@ -167,7 +167,7 @@ How to act:
       if (this.played.size > all.length / 2) this.played = new Set([...this.played].slice(-Math.floor(all.length / 4)));
       const coming = [...(s ? s.songs : []), ...(this.adding || []), ...this.waiting].map((x) => x.name);
       const can = this.host.mix ? all : all.map((x) => Object.assign({}, x, { unsplit: true }));       // no mashups on a phone
-      this.tips = S.suggest({ now, songs: can, facts: this.host.facts().of, played: new Set([...this.played, ...coming]), hidden: this.hidden, ideas: this.host.ideas ? this.host.ideas() : [] });
+      this.tips = S.suggest({ now, songs: can, facts: this.host.facts().of, played: new Set([...this.played, ...coming]), hidden: this.hidden, off: new Set(this.host.off ? this.host.off() : []), ideas: this.host.ideas ? this.host.ideas() : [] });
       this.host.changed();
     }
 

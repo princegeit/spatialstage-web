@@ -14,8 +14,9 @@
 //   { drop: { stem | scene, slot, bar, src } }     into a slot (the first free one if that is none); bar: onto the timeline, too
 //   { press: { stem, id } }  { start: { stem, id } }     start it, or stop it if it plays: then the song's own is back, and of
 //                                                  that nothing. From the next `quant` on (0: at once, or 0.25, 1, 4, 8 bars)
-//   { scene: i }  { quant }  { out: { stem, id } }  { gain: { stem, id, gain } }  { back: true }  { record: on }
+//   { scene: i }  { quant }  { out: { stem, id } }  { gain: { stem, id, gain } }  { back: true | stem }  { record: on }
 //   { clip: { stem, id, from, bars } }  { cut: { stem, id } }  { pick: { stem, how: 'start' | 'add' | 'next', bar } }  { undo: true }
+//   { ai: { stem, on } }                          whether anything is searched for that stem, and recommended (kept)
 //   { live: { on, source, file, device } }        the separator on all four stems, or off
 //   { save: name, set }  { replay: id }  { rename: id, name }  { remove: id }  { open: name }  { hint: name }
 //
@@ -31,6 +32,7 @@
 //   arm(v, sound, stem, over)   voice v plays that along with the song on that stem, silently at first; null: nothing
 //   armedAt(v)              when it was given that, null: not yet (missing: at once)
 //   level(v, gain, ms)      drop(take)   its sound is not needed any more
+//   switched()              optional: the AI was turned on or off for a stem; off() says for which of the song's it is
 //   ext                     sources.js Sources: what is not a clip (live, inst, dev, link)
 (function () {
   'use strict';
@@ -65,9 +67,9 @@
   class Session {
     constructor(host) {
       this.host = host; const kept = host.read() || {};
-      this.quant = QUANTS.includes(kept.quant) ? kept.quant : 1; this.record = false; this.remixes = Array.isArray(kept.remixes) ? kept.remixes : []; this.sets = kept.sets && typeof kept.sets === 'object' ? kept.sets : {};
+      this.quant = QUANTS.includes(kept.quant) ? kept.quant : 1; this.record = false; this.remixes = Array.isArray(kept.remixes) ? kept.remixes : []; this.sets = kept.sets && typeof kept.sets === 'object' ? kept.sets : {}; this.ai = kept.ai && typeof kept.ai === 'object' ? kept.ai : {};
       this.tracks = {}; this.takes = []; this.voices = new Array(host.voices || 8).fill(null); this.jobs = []; this.working = false; this.took = 6;
-      this.song = null; this.info = null; this.wave = null; this.state = 'idle'; this.why = ''; this.note = ''; this.run = 0; this.lib = 0; this.deep = {}; this.compared = 0; this.ranks = {}; this.old = []; this.remix = null; this.replaying = null; this.asked = false;
+      this.song = null; this.info = null; this.wave = null; this.state = 'idle'; this.why = ''; this.note = ''; this.run = 0; this.lib = 0; this.deep = {}; this.known = new Set(); this.compared = 0; this.ranks = {}; this.seek = false; this.old = []; this.remix = null; this.replaying = null; this.asked = false;
       if (this.sets['']) this._put(plain(this.sets['']));
       const t = setInterval(() => { try { this._tick(); } catch (e) { console.error('session', e); } }, TICK_MS); if (t.unref) t.unref();
     }
@@ -82,7 +84,7 @@
         const t = this._t(stem), shown = (x) => { if (!x) return null; const k = x.kind === 'clip' ? this._of(x) : null, e = x.kind === 'clip' ? {} : this.host.ext.state(stem, x); return { id: x.id, kind: x.kind, title: e.title || x.title, part: x.part, gain: x.gain, wave: (k && k.wave) || null, first: k ? k.first : 0, len: k ? k.len : 0, busy: !!(x._busy || (t.next && t.next.id === x.id && !e.ready && x.kind !== 'clip')), say: x._say || e.say || '', error: x._error || e.error || '', why: x._why || '', via: e.via || '', set: x.kind === 'dev' ? { device: x.device, pair: x.pair } : x.kind === 'live' ? { source: x.source, file: x.file, device: x.device } : x.kind === 'inst' ? { inst: x.inst } : x.kind === 'link' ? { url: x.url } : { name: x.name } }; };
         stems[stem] = {
           slots: [...(input ? [] : [{ id: 'song', kind: 'song', title: s ? s.title : '', gain: 1, say: '', error: '', why: '' }]), ...t.slots.map(shown)], hand: t.hand, next: t.next && t.next.id, cur: t.cur.id,
-          clips: t.clips.map((c) => { const k = this._of(c); return { id: c.id, src: c.src, from: c.from, bars: c.bars, wave: (k && k.wave) || null, first: k ? k.first : 0, len: k ? k.len : 0, busy: !!c._busy, error: c._error || '' }; }), pick: this._pick(stem),
+          clips: t.clips.map((c) => { const k = this._of(c); return { id: c.id, src: c.src, from: c.from, bars: c.bars, wave: (k && k.wave) || null, first: k ? k.first : 0, len: k ? k.len : 0, busy: !!c._busy, error: c._error || '' }; }), ai: this._ai(stem), pick: this._pick(stem), seeks: this._ai(stem) && this._seeks(),
         };
       }
       return {
@@ -95,11 +97,11 @@
     _rows() { let n = ROWS; for (const { stem, input } of this.host.stems()) n = Math.max(n, this._t(stem).slots.length + (input ? 1 : 2)); return Math.min(n, MAX_SLOTS); }
     // For the playlist: every song with its tempo and key, and how well it goes with the one that plays (0..1, or null).
     async library() {
-      const a = (this.song && this.host.facts(this.song.name)) || (this.info && this.info.facts), out = {};
+      const a = (this.song && this.host.facts(this.song.name)) || (this.info && this.info.facts), kinds = this._kinds(), out = {};
       for (const s of await this.host.songs()) {
         const f = this.host.facts(s.name), rough = !(f && (f.steady || f.in || f.out)) && this.host.tempo ? await this.host.tempo(s.name) : null, loose = rough && rough.bpm && rough.confidence >= 0.4 ? { bpm: Math.round(rough.bpm), loose: true } : null; if (!f) { out[s.name] = loose; continue; }
-        const g = f.steady || f.in || f.out, fits = a && a.steady && !s.unsplit && s.name !== this.song.name ? M.STEMS.filter((x) => f.stems[M.STEMS.indexOf(x)] >= 0.2 && SC.over(a, f, [x])) : [];
-        const d = this.song && s.name !== this.song.name && this.deep[s.name], best = d && Object.values(d).sort((p, q) => q.score - p.score)[0], o = best ? best.score : fits.length ? Math.max(...fits.map((x) => SC.over(a, f, [x]).score)) : null;
+        const g = f.steady || f.in || f.out, fits = a && a.steady && !s.unsplit && s.name !== this.song.name ? kinds.filter((x) => f.stems[M.STEMS.indexOf(x)] >= 0.2 && SC.over(a, f, [x])) : [];
+        const e = this.song && s.name !== this.song.name && this.deep[s.name], d = e && Object.fromEntries(Object.entries(e).filter(([k]) => kinds.includes(k))), best = d && Object.values(d).sort((p, q) => q.score - p.score)[0], o = best ? best.score : fits.length ? Math.max(...fits.map((x) => SC.over(a, f, [x]).score)) : null;
         out[s.name] = { bpm: g ? Math.round(600 / g.P) / 10 : loose ? loose.bpm : null, loose: !g && !!loose, key: keyName(f.key), camelot: T.camelot(f.key), how: best ? [`${best.stems.join(', ')}: ${tempoWord(best.change)}`, ...tuneWord(best.tune), ...partWords(best.parts)].join(', ') : '', at: d ? Object.fromEntries(Object.entries(d).map(([k, x]) => [k, (x.at || []).slice(0, 3)])) : undefined, near: !!(a && f.key && SC.keys(a.key, f.key) !== null && SC.keys(a.key, f.key) < 2), fit: o === null ? null : Math.round(clamp(o, 0, 1) * 100) / 100, stems: fits, has: f.stems };
       }
       return out;
@@ -113,7 +115,7 @@
       if (m.drop) await this._drop(m.drop); else if (m.press) this._press(m.press.stem, m.press.id, true); else if (m.start) this._press(m.start.stem, m.start.id, false);
       else if (m.scene !== undefined) this._scene(Number(m.scene));
       else if (m.quant !== undefined) { if (QUANTS.includes(Number(m.quant))) { this.quant = Number(m.quant); this._keep(); } }
-      else if (m.out) this._out(m.out.stem, m.out.id); else if (m.gain) this._gain(m.gain); else if (m.back) this.back();
+      else if (m.out) this._out(m.out.stem, m.out.id); else if (m.gain) this._gain(m.gain); else if (m.back) this.back(m.back); else if (m.ai) this._switchAi(m.ai.stem, !!m.ai.on);
       else if (typeof m.record === 'boolean') { if (m.record && !this.record) this._mark(); this.record = m.record; } else if (m.clip) this._clip(m.clip); else if (m.cut) this._cut(m.cut);
       else if (m.pick) this._take(m.pick); else if (m.undo) this._undo(); else if (m.live && typeof m.live === 'object') await this._live(m.live);
       else if (m.replay) await this._replay(String(m.replay)); else if (m.save !== undefined) this._save(String(m.save || ''), !!m.set);
@@ -217,39 +219,59 @@
       t.next = { id }; if (x.kind === 'live') this._alone(stem, x); if (!FIXED.has(id) && x.kind !== 'clip') { t.next.told = true; this.host.ext.prepare(stem, x); } this._tick();
     }
     _scene(i) { if (!(i >= 0)) return; for (const { stem, input } of this.host.stems()) { if (!i) { if (!input) this._press(stem, 'song', false); continue; } const x = this._t(stem).slots[i - (input ? 0 : 1)]; if (x) this._press(stem, x.id, false); } }
-    back() { for (const t of Object.values(this.tracks)) { t.hand = null; t.next = null; } }
+    back(stem) { for (const s in this.tracks) if (typeof stem !== 'string' || s === stem) { this.tracks[s].hand = null; this.tracks[s].next = null; } }
 
     /* ---- the DJ's recommendation for every stem ---- */
 
-    _picks(stem) { const t = this._t(stem), has = new Set(t.slots.filter(Boolean).map((x) => x.name)); return (this.ranks[stem] || []).filter((x) => !has.has(x.name)); }
+    // Whether the AI looks for something for that stem. Of itself: for the song's own, not for the parts of the kit and what was added.
+    _ai(stem) { const x = this._stem(stem), a = this.ai[stem]; return !!x && (typeof a === 'boolean' ? a : !x.input && !x.part); }
+    // What fits a stem: the same one of another song. On an added one any of them can go, on a part of the kit the drums.
+    _kindsOf({ stem, input, part }) { return input ? M.STEMS : part ? ['drums'] : [stem]; }
+    _kinds() { const all = new Set(this.host.stems().filter((x) => this._ai(x.stem)).flatMap((x) => this._kindsOf(x))); return M.STEMS.filter((k) => all.has(k)); }
+    _missing() { return !!this.info && !!this.info.beat && this._kinds().some((k) => !this.known.has(k)); }
+    _seeks() { return !!this.song && (this.state === 'look' || (this.state === 'ready' && !!this.info.facts.steady && (this.seek || this._missing()))); }
+    _switchAi(stem, on) { if (!this._stem(stem) || this._ai(stem) === on) return; this.ai[stem] = on; this.lib++; this._t(stem).turn = 0; this._keep(); if (this.state === 'ready') this._rankAll(); if (this.host.switched) this.host.switched(); }
+    off() { return M.STEMS.filter((s) => this.ai[s] === false); }
+    _picks(stem) {
+      if (!this._ai(stem)) return []; const x = this._stem(stem), has = new Set(this._t(stem).slots.filter(Boolean).map((o) => o.name)), l = (this.ranks[stem] || []).filter((o) => !has.has(o.name));
+      if (!x.input) return l; const taken = new Set(M.STEMS.map((s) => this._pick(s)).filter(Boolean).map((p) => p.name)); return l.filter((o) => !taken.has(o.name));      // not what another stem is recommended already
+    }
     _pick(stem) {
       const l = this._picks(stem); if (!l.length) return null; const x = l[this._t(stem).turn % l.length], n = this._bars(); let from = null;
       if (n) { const t = this._t(stem), now = this.song && this.host.now().playing ? this._bar() : 0, free = (b) => b + 8 <= n && !t.clips.some((c) => b < c.from + c.bars && b + CLIP > c.from), all = (x.at || []).filter(free), want = all.find((b) => b > now + 2) ?? all[0]; from = want ?? null; if (from === null) for (let b = 0; b < n; b += 8) if (free(b) && (from === null || (from <= now + 2 && b > now + 2))) from = b; }
-      return { name: x.name, title: x.title, score: x.score, why: x.why, from, bars: from === null ? 0 : Math.min(CLIP, n - from), more: l.length > 1 };
+      return { name: x.name, title: x.title, part: x.part, score: x.score, why: x.why, from, bars: from === null ? 0 : Math.min(CLIP, n - from), more: l.length > 1 };
     }
     _take({ stem, how, bar }) {
       const t = this._t(stem), p = this._pick(stem); if (!this._stem(stem) || !p) return; if (how === 'next') { t.turn++; return; } if (how !== 'add' && how !== 'start') return;
-      this._mark(); const src = this._into(stem, { id: newId(), kind: 'clip', title: p.title, name: p.name, part: stem, gain: 1 }); src._why = p.why; t.turn = 0;
+      this._mark(); const src = this._into(stem, { id: newId(), kind: 'clip', title: p.title, name: p.name, part: p.part, gain: 1 }); src._why = p.why; t.turn = 0;
       if (how === 'start') this._press(stem, src.id, false); else if (Number.isFinite(bar)) this._lay(stem, src, Math.round(bar), CLIP); else this._warm(stem, src);
     }
     async _rankAll() {
-      const run = this.run, all = await this.host.songs(); if (run !== this.run || !this.info) return; const a = this.info.facts, who = (t) => String(t || '').split(' - ')[0].toLowerCase(), out = {};
-      for (const stem of M.STEMS) {
-        const l = out[stem] = [], i = M.STEMS.indexOf(stem);
+      const run = this.run, all = await this.host.songs(); if (run !== this.run || !this.info) return; const a = this.info.facts, who = (t) => String(t || '').split(' - ')[0].toLowerCase(), by = {}, out = {}, first = (l) => l.sort((p, q) => q.by - p.by).slice(0, 24);
+      for (const stem of this._kinds()) {
+        const l = by[stem] = [], i = M.STEMS.indexOf(stem);
         for (const s of all) {
           const f = this.host.facts(s.name); if (!f || s.unsplit || s.name === this.song.name || !(f.stems[i] >= (stem === 'guitar' || stem === 'piano' ? 0.12 : 0.25))) continue; const d = this.deep[s.name], x = d && d[stem]; let o;
           if (x) { if (x.loose || Math.abs(Math.log(1 + x.change)) > Math.log(1 + NEAR) || (x.parts.notes !== null && x.parts.notes < 0.2)) continue; o = { why: [tempoWord(x.change), ...tuneWord(x.tune), ...partWords(x.parts)], score: x.score, at: x.at }; } else o = SC.over(a, f, [stem]);
-          if (o) l.push({ name: s.name, title: s.title, why: o.why.join(', '), at: o.at || [], score: Math.round(clamp(o.score, 0, 1) * 100) / 100, by: o.score + 0.15 * Math.min(1, f.stems[i]) - (who(s.title) === who(this.song.title) ? 0.1 : 0) });
+          if (o) l.push({ name: s.name, title: s.title, part: stem, why: o.why.join(', '), at: o.at || [], score: Math.round(clamp(o.score, 0, 1) * 100) / 100, by: o.score + 0.15 * Math.min(1, f.stems[i]) - (who(s.title) === who(this.song.title) ? 0.1 : 0) });
         }
-        l.sort((p, q) => q.by - p.by).splice(24);
+      }
+      for (const x of this.host.stems()) if (this._ai(x.stem)) {
+        const all = this._kindsOf(x).flatMap((k) => by[k]), sure = x.input ? all.filter((o) => o.at.length) : all, best = new Map();      // of any part: those that were compared bar by bar, if there are some
+        for (const o of sure.length ? sure : all) if (!best.has(o.name) || best.get(o.name).by < o.by) best.set(o.name, o); out[x.stem] = first([...best.values()]);
       }
       this.ranks = out; this.host.changed();
     }
-    // Every song beside this one, bar by bar.
-    async _compare() {
-      const id = this.song.id; this.compared = Date.now(); this.stale = false; if (!this.host.compare) return;
-      try { const names = (await this.host.songs()).filter((s) => !s.unsplit && s.name !== this.song.name).map((s) => s.name), r = await this.host.compare(id, names); if (this.song && this.song.id === id) { this.deep = r || {}; this.lib++; } } catch (e) { console.error('session compare', e.message || e); }
+    // Every song beside this one, bar by bar: for the stems somebody wants something for. again: also what is known, as there are more songs.
+    async _compare(again) {
+      const id = this.song.id, kinds = this._kinds().filter((k) => again || !this.known.has(k)); if (!kinds.length) return; this.compared = Date.now(); this.stale = false; for (const k of kinds) this.known.add(k); if (!this.host.compare) return;
+      try {
+        const names = (await this.host.songs()).filter((s) => !s.unsplit && s.name !== this.song.name).map((s) => s.name), r = await this.host.compare(id, names, kinds) || {}; if (!this.song || this.song.id !== id) return;
+        const deep = {}; for (const n of new Set([...Object.keys(this.deep), ...Object.keys(r)])) deep[n] = Object.assign(Object.fromEntries(Object.entries(this.deep[n] || {}).filter(([k]) => !kinds.includes(k))), r[n]); this.deep = deep; this.lib++;
+      } catch (e) { console.error('session compare', e.message || e); }
     }
+    // One search at a time; what it found is shown at once.
+    async _search(again) { if (this.seek) return; const run = this.run; this.seek = true; try { await this._compare(again); } finally { this.seek = false; } if (run === this.run) await this._rankAll(); }
     // The host knows more songs than before. deep: one more was listened to bar by bar (all are compared anew in a while).
     learned(deep) { if (deep) { this.stale = true; return; } this.lib++; if (this.state === 'ready') this._rankAll(); else this.host.changed(); }
 
@@ -270,7 +292,7 @@
         const t = this.tracks[s], id = t.next ? t.next.id : t.hand, x = id && !FIXED.has(id) && this._src(s, id), on = x && (x.kind !== 'clip' || same) ? x : null, cur = !t.cur.take && !FIXED.has(t.cur.id) ? t.cur : { id: this._rest(s) };
         if (cur !== t.cur) this._mask(s, cur.id); const slots = t.slots.map((o) => (o && (o.kind !== 'clip' || o === on) ? o : null)); while (slots.length && !slots[slots.length - 1]) slots.pop(); if (on) on.place = undefined; this.tracks[s] = Object.assign(track(), { slots, cur, hand: on && on.kind !== 'clip' ? on.id : null, next: on && on.kind === 'clip' ? { id: on.id } : null });
       }
-      this.song = null; this.info = null; this.wave = null; this.state = 'idle'; this.why = ''; this.deep = {}; this.ranks = {}; this.old = []; this.lib++; this.remix = null; this.asked = false;
+      this.song = null; this.info = null; this.wave = null; this.state = 'idle'; this.why = ''; this.deep = {}; this.known = new Set(); this.ranks = {}; this.old = []; this.lib++; this.remix = null; this.asked = false;
     }
     _enter(n) {
       this.song = { name: n.song, id: n.id || n.song, title: n.song.replace(/\.wav$/i, ''), offset: n.offset || 0, piece: !!n.id && n.id !== n.song, mix: !!n.mix };
@@ -284,14 +306,14 @@
       delete this.sets[s.name]; if (Object.keys(x).length) this.sets[s.name] = x; const all = Object.keys(this.sets); for (const k of all.slice(0, Math.max(0, all.length - MAX_SETS))) delete this.sets[k]; this._keep();
     }
     async _begin() {
-      const run = ++this.run, still = () => run === this.run, name = this.song.name; this.info = null; this.state = 'look'; this.why = ''; this.host.changed();
+      const run = ++this.run, still = () => run === this.run, name = this.song.name; this.info = null; this.known = new Set(); this.state = 'look'; this.why = ''; this.host.changed();
       try {
         const lack = this.host.lacks && this.host.lacks(), say = (state, why) => { this.state = state; this.why = why; this.host.changed(); }; if (lack) return say('no', lack);
         const all = await this.host.songs(), s = all.find((x) => x.name === name); if (!still()) return; if (s) this.song.title = s.title;
-        if (this.host.busy() && !this._wanted()) return say('wait', 'The PC is busy with splitting or preparing a mix. Recommendations come when that is done.');
+        if (this.host.busy() && !this._wanted()) return say('wait', `The PC is busy with splitting or preparing a mix. ${this._kinds().length ? 'Recommendations come' : 'The timeline comes'} when that is done.`);
         const x = await this.host.look(this.song.id); if (!still()) return; this.info = x.info; this.wave = x.wave; this.lib++;
         say('ready', x.info.facts.steady ? '' : 'This song has no steady beat, so nothing is recommended. Any source can be dropped: its beat follows this song as well as possible.');
-        await this._rankAll(); await this._compare(); if (still()) { await this._rankAll(); this.host.changed(); }
+        await this._rankAll();      // roughly at once; bar by bar follows (_tick)
       } catch (e) { if (still()) { this.state = 'no'; this.why = 'Could not look at this song: ' + (e.message || e); this.host.changed(); } }
     }
     _wanted() { return this.asked || Object.values(this.tracks).some((t) => t.next || t.clips.length); }
@@ -356,7 +378,7 @@
       if (id !== (this.song ? this.song.id : null)) { if (this.song || !id) { const had = !!this.song; this._leave(n); if (had) this.host.changed(); } if (id) { this._enter(n); this.host.changed(); } }
       if (this.song && this.state === 'idle' && (n.playing || this._wanted())) this._begin();
       if (this.state === 'wait' && (!this.host.busy() || this._wanted())) this._begin();
-      if (this.stale && this.state === 'ready' && Date.now() - this.compared > (Object.keys(this.deep).length < 20 ? 15000 : 120000)) { const run = this.run; this._compare().then(() => { if (run === this.run) this._rankAll(); }); }
+      if (this.state === 'ready' && !this.seek && Date.now() - (this._sought || 0) > 150) { this._sought = Date.now(); const again = this.stale && Date.now() - this.compared > (Object.keys(this.deep).length < 20 ? 15000 : 120000); if (again || this._missing()) this._search(again); }
       const ready = this.state === 'ready' && !!this.info.beat, bar = ready ? this._bar(n.position + LEAD_S) : null; let news = false;
       for (const { stem, input } of this.host.stems()) news = this._one(stem, input, n, bar) || news;
       const there = new Set(this.host.stems().map((x) => x.stem)); for (const s in this.tracks) { const t = this.tracks[s]; if (!there.has(s) && (t.cur.id !== this._rest(s) || t.next || t.hand)) { t.next = t.hand = null; this._switch(s, t, { id: this._rest(s) }); news = true; } }
@@ -427,7 +449,7 @@
 
     /* ---- remixes ---- */
 
-    _keep() { this.host.write({ quant: this.quant, remixes: this.remixes, sets: this.sets }); }
+    _keep() { this.host.write({ quant: this.quant, ai: this.ai, remixes: this.remixes, sets: this.sets }); }
     async _open(name) {
       const s = await this._find(name); if (!s) return; const note = `Opening ${s.title}. What plays goes on until it is there.`; this._say(note, 60000); this.host.changed();
       try { await this.host.open(name); if (this.note === note) this.note = ''; } catch (e) { this._say(`${s.title}: ${e.message || e}`, 12000); }

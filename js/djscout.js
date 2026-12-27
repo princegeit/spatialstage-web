@@ -4,6 +4,7 @@
 //   suggest({ now, songs, facts(name), played, ideas, n, skip }) -> [{ id, title, why, by, on, from, stems }]
 //     now      the song that plays (as in songs), or null     songs    [{ name, title, unsplit }]
 //     played   names not to offer (played, or already coming)  hidden   ids the user does not want
+//     off      stems (a Set) for which nothing is looked for: no mashups with these
 //     ideas    [{ on, from, stems, why } | { after, play, why }]: thought of by somebody, in titles; first if they fit
 //     on       name of the song to play; from, stems: for a mashup, whose stems go on it
 (function () {
@@ -46,7 +47,7 @@
 
   const names = (stems) => (stems.length > 1 ? stems.slice(0, -1).join(', ') + ' and ' + stems[stems.length - 1] : stems[0]);
 
-  function suggest({ now, songs, facts, played = new Set(), hidden = new Set(), ideas = [], n = 4 }) {
+  function suggest({ now, songs, facts, played = new Set(), hidden = new Set(), off = new Set(), ideas = [], n = 4 }) {
     const all = songs.map((s) => ({ s, f: facts(s.name) })).filter((x) => x.f), a = now && facts(now.name);
     const free = all.filter((x) => !(now && x.s.name === now.name) && !played.has(x.s.name));
     const find = (t) => { const q = String(t || '').toLowerCase(); return all.find((x) => x.s.title.toLowerCase() === q || x.s.name.toLowerCase() === q); };
@@ -64,7 +65,7 @@
       const x = find(i.play || i.on), g = i.from ? find(i.from) : null;
       if (!x || !free.includes(x) || (i.from && !g) || (i.after && !(now && find(i.after) && find(i.after).s.name === now.name))) continue;
       const stems = g ? M.STEMS.filter((s) => (i.stems || []).includes(s)) : null, f = follow(a, x.f), o = g ? stems.length && over(x.f, g.f, stems) : null;
-      if (g && !o) continue;
+      if (g && (!o || stems.some((s) => off.has(s)))) continue;
       if (a && !f.beat && !i.after) continue;
       good.push({ x, g, stems, score: f.score + (i.after ? 1 : 0) + (o ? o.score / 2 : 0), why: i.why ? String(i.why).slice(0, 200) : [...(o ? o.why : f.why)].join(', ') });
     }
@@ -73,7 +74,7 @@
 
     const next = free.map((x) => Object.assign({ x }, follow(a, x.f))).sort((p, q) => q.score - p.score);
     // Voices: over the songs that would follow best anyway.
-    const voices = all.filter((x) => x.f.steady && x.f.stems[0] >= CLEAR && !x.s.unsplit), mash = [];
+    const voices = off.has('vocals') ? [] : all.filter((x) => x.f.steady && x.f.stems[0] >= CLEAR && !x.s.unsplit), mash = [];
     for (const b of next.filter((x) => x.x.f.steady && !x.x.s.unsplit && (x.beat || !a || !a.out)).slice(0, 25)) for (const g of voices) {
       if (g === b.x || hidden.has([b.x.s.name, g.s.name, 'vocals'].join('|'))) continue;
       const o = over(b.x.f, g.f, ['vocals']); if (!o) continue;

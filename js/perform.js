@@ -120,7 +120,10 @@
     let lo = 0, hi = beats.length - 2;
     while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (beats[mid] <= pos) lo = mid; else hi = mid - 1; }
     const gap = Math.max(0.2, beats[lo + 1] - beats[lo]), phase = (pos - beats[lo]) / gap;
-    return { bpm: 60 / gap, phase: phase - Math.floor(phase), from: 'song' };
+    // The tempo of the beats around it that are as far apart: from one to the next it is known to 10 ms only (122.4 and 125 at 124).
+    let n = 0, sum = 0;
+    for (let i = Math.max(0, lo - 4); i < Math.min(beats.length - 1, lo + 5); i++) { const g = beats[i + 1] - beats[i]; if (Math.abs(g - gap) < 0.08 * gap) { sum += g; n++; } }
+    return { bpm: n ? 60 * n / sum : 60 / gap, phase: phase - Math.floor(phase), from: 'song' };
   }
 
   /* ---------------- the stage ---------------- */

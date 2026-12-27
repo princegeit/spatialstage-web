@@ -2315,7 +2315,9 @@ masterVolSlider.addEventListener('input', () => {
   const v = Number(masterVolSlider.value);
   masterVolLabel.textContent = 'Master ' + Math.round(v * 100) + '%';
   engine.setMasterVolume(v);
+  try { localStorage.setItem('spatialstage.master', String(v)); } catch (e) {}
 });
+{ const v = pref('master', null); if (typeof v === 'number' && v >= 0 && v <= 1) { masterVolSlider.value = v; masterVolSlider.dispatchEvent(new Event('input')); } }      // as loud as it was
 
 // Leak: every stem also plays equally from every speaker, this much of the way. Kept in the browser.
 const leakSlider = $('leakSlider'), leakLabel = $('leakLabel');
@@ -3840,7 +3842,7 @@ const dj = new SSDJ.DJ({
   pause: () => engine.pause(),
   gain: (g) => engine.setDjGain(g),
   key: async () => pref('geminiKey', ''),
-  facts: () => ({ of: djFactsOf, done: songs.filter((s) => djId(s) in djFacts).length, total: songs.length }),
+  facts: () => ({ of: djFactsOf, done: songs.filter((s) => djId(s) in djFacts).length, total: songs.length }), off: () => (session ? session.off() : []),
   changed: () => { djWin.state(dj.view()); stage.bar(); },
 });
 const djWin = SSDjUI.create({ send: (m) => dj.handle(m), level: (s) => engine.levelOf(s), colours: STEM_COLOR, needKey: () => !pref('geminiKey', ''), setKey: (k) => setPref('geminiKey', k), changed: () => { if (window.railSync) railSync(); } });
@@ -3943,7 +3945,7 @@ session = new SSSession.Session({
     if (at() < 0) throw new Error('this file cannot be read'); if (loading ? loading.song !== songs[at()] : songs[at()] !== loadedSong || !engine.playing) loadSongIndex(at(), true);
   },
   // Only what has been on a slot or has played: a song has to be read whole for this.
-  compare: async (base, names) => SSDJWeb.work({ op: 'rank', base: (await deckLook(base)).info, guests: names.filter((n) => deckInfo.has(n)).map((name) => ({ name, info: deckInfo.get(name) })) }, []),
+  compare: async (base, names, stems) => SSDJWeb.work({ op: 'rank', stems, base: (await deckLook(base)).info, guests: names.filter((n) => deckInfo.has(n)).map((name) => ({ name, info: deckInfo.get(name) })) }, []),
   render: ({ base, from, stems, move, tune, after }) => deckBusy(async () => {
     const B = (await deckLook(base)).info, g = await deckLook(from, stems), wave = 'take#' + ++deckIds;
     const r = await SSDJWeb.work({ op: 'layer', src: g.src, info: g.info, base: B, stems: g.stems, move, tune, from: after, soon: move === undefined }, g.src.st.filter(Boolean).flat().map((a) => a.buffer));
@@ -3962,7 +3964,7 @@ session = new SSSession.Session({
   busy: () => !!loading || (sep.on && !engine.playing) || dj.adding || !!(dj.set && dj.set.phase === 'prepare'),
   play: (name) => { const i = songs.findIndex((s) => s.name === name); if (i >= 0) loadSongIndex(i, true); },
   set: () => (dj.set && dj.set.songs.length ? { play: dj.set.songs.map((s) => s.plain || s.title), mashups: dj.set.songs.flatMap((s) => (s.guests || []).map((g) => ({ on: s.plain || s.title, from: g.song.title, stems: g.stems }))) } : null),
-  playSet: (x) => dj.handle({ play: x.play, mashups: x.mashups }),
+  playSet: (x) => dj.handle({ play: x.play, mashups: x.mashups }), switched: () => dj.think(),
   // The first time also the remixes of the Decks, which were here before.
   read: () => pref('session', null) || { remixes: (pref('decks', {}).remixes || []).map((r) => (r.kind === 'set' ? r : Object.assign({}, r, { kind: 'decks' }))) }, write: (x) => setPref('session', x),
   changed: () => { clearTimeout(sesSoon); sesSoon = setTimeout(showSession, 30); },
@@ -3974,7 +3976,7 @@ function showSession() {
 const stemWavesOf = new WeakMap();      // song -> how loud each of its stems is
 sesWin = SSSessionUI.create({
   send: (m) => session.handle(m).catch((e) => toast(e.message, 4000)), panel: $('stemCol'), grid: stemGrid, card: (s) => (cards[s] ? cards[s].card : null), title: stemTitle, colour: (s) => STEM_COLOR[s],
-  muted: (s) => mutedStems.has(s), setMuted: (s, on) => setMuted(s, on, true), add: addStemBtn, level: (s) => engine.levelOf(s),
+  muted: (s) => mutedStems.has(s), setMuted: (s, on) => setMuted(s, on, true), add: addStemBtn, level: (s) => engine.levelOf(s), icon: (s) => ICONS[s],
   library: () => session.library(), wave: async (id) => { const w = deckWaves.get(id); if (!w) throw new Error('gone'); return w; },
   stemWaves: async () => {
     const song = engine.song; if (!song) throw new Error('no song'); if (stemWavesOf.has(song)) return stemWavesOf.get(song); const out = {};

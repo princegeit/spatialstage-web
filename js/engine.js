@@ -30,6 +30,7 @@
   const ITD_S = 0.0003;
   const RAMP_TAU = 0.012;   // setTargetAtTime time constant; ~40 ms to settle, no clicks at 40 Hz updates
   const BRANCH_GAIN = 0.5;  // stereo build's per-branch gain, matches level with the mono build
+  const REC_GAIN = 0.7;     // a recording: stems of several songs and effects can add up to more than one song has (the patch's REC_GAIN)
   const HALL_DRY = new Set(['bass', 'kick']);   // what stays out of the hall (setRoom) and the ambience (setAmbience)
   // Ambience to rears (setAmbience): the rig's spatial/ambience numbers (pd/spatial/generate_effects.py AMB_*).
   const AMB_HIP = 120, AMB_LOP = 7000, AMB_S = [0.012, 0.017], AMB_GAIN = 0.7071;
@@ -111,16 +112,17 @@
         if (channels) { n.channelCount = channels; n.channelCountMode = 'explicit'; n.channelInterpretation = 'discrete'; }
         return n;
       };
-      // Master volume, once per mix (the patch's two [*~] after each bus).
-      this.master = g(this.masterVolume, 2);
-      this.qmaster = g(this.masterVolume, 4);
+      // The mixes, each with the DJ's fades (setDjGain). The master volume comes last, on the way to the
+      // speakers (this.vol below, the patch's [*~] before dac~): a recording is made before it.
+      this.master = g(this.djGain, 2);
+      this.qmaster = g(this.djGain, 4);
       // 5.1 centre and sub, mono: each stem's mono mix at its level feeds both (n.mlev). The sub is
       // two 12 dB/oct low-passes at 120 Hz (the rig: two one-pole lop~ 120) x subLevel.
-      this.cmaster = g(this.masterVolume, 1);
+      this.cmaster = g(this.djGain, 1);
       this.subSum = g(1, 1);
       const lp = () => { const f = ctx.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = 120; f.Q.value = 0.707; return f; };
       const lp1 = lp(), lp2 = lp();
-      this.smaster = g(this.masterVolume * this.subLevel, 1);
+      this.smaster = g(this.djGain * this.subLevel, 1);
       this.subSum.connect(lp1); lp1.connect(lp2); lp2.connect(this.smaster);
 
       // L/R swap: L' = L(1-s) + Rs, R' = R(1-s) + Ls.
@@ -154,7 +156,8 @@
       // than folding 3-4 into them at half level.
       const dest = ctx.destination;
       try { dest.channelInterpretation = 'discrete'; } catch (e) {}
-      this.final.connect(dest);
+      this.vol = g(this.masterVolume, 6);
+      this.final.connect(this.vol); this.vol.connect(dest);
     }
 
     _buildStem(stem) {
@@ -726,7 +729,7 @@
     }
     setSubLevel(v) {
       this.subLevel = Math.max(0, Math.min(1, Number(v) || 0));
-      if (this.ctx) this.smaster.gain.setTargetAtTime(this.masterVolume * this.djGain * this.subLevel, this.ctx.currentTime, 0.02);
+      if (this.ctx) this.smaster.gain.setTargetAtTime(this.djGain * this.subLevel, this.ctx.currentTime, 0.02);
     }
 
     // Absolute azimuth in degrees, 0 = front, +90 = right, +-180 = behind.
@@ -873,16 +876,16 @@
         if (immediate) p.value = g; else p.setTargetAtTime(g, this.ctx.currentTime, tc);
       }
     }
-    // The DJ's fades (js/dj.js), on top of the master volume.
-    setDjGain(g) { this.djGain = g; this.setMasterVolume(this.masterVolume); }
+    // The DJ's fades (js/dj.js), on top of the master volume; they are on a recording, too.
+    setDjGain(g) {
+      this.djGain = g;
+      if (!this.ctx) return;
+      for (const n of [this.master, this.qmaster, this.cmaster]) n.gain.setTargetAtTime(g, this.ctx.currentTime, 0.02);
+      this.smaster.gain.setTargetAtTime(g * this.subLevel, this.ctx.currentTime, 0.02);
+    }
     setMasterVolume(v) {
       this.masterVolume = v;
-      if (!this.ctx) return;
-      v *= this.djGain;
-      this.master.gain.setTargetAtTime(v, this.ctx.currentTime, 0.02);
-      this.qmaster.gain.setTargetAtTime(v, this.ctx.currentTime, 0.02);
-      this.cmaster.gain.setTargetAtTime(v, this.ctx.currentTime, 0.02);
-      this.smaster.gain.setTargetAtTime(v * this.subLevel, this.ctx.currentTime, 0.02);
+      if (this.ctx) this.vol.gain.setTargetAtTime(v, this.ctx.currentTime, 0.02);
     }
 
     /* ---------------- song loading ---------------- */
@@ -1529,8 +1532,8 @@
 
     /* ---------------- recording (writesf~ port) ---------------- */
 
-    // Taps the stereo mix after the L/R swap - exactly what the headphones
-    // hear, motion and all.
+    // Taps the stereo mix after the L/R swap - exactly what the headphones hear, motion and all, but
+    // before the master volume: as loud however quiet it is played (REC_GAIN: room above it).
     startRecording() {
       if (this.recorder || !this.ctx) return;
       const ctx = this.ctx;
@@ -1542,12 +1545,13 @@
         chunksL.push(new Float32Array(e.inputBuffer.getChannelData(0)));
         chunksR.push(new Float32Array(e.inputBuffer.getChannelData(1)));
       };
-      this.post.connect(sp);
+      const level = ctx.createGain(); level.gain.value = REC_GAIN;
+      this.post.connect(level); level.connect(sp);
       // A ScriptProcessor only runs when connected to the destination; a
       // zero gain keeps it out of the audible mix.
       const sink = ctx.createGain(); sink.gain.value = 0;
       sp.connect(sink); sink.connect(ctx.destination);
-      this.recorder = { sp, sink, chunksL, chunksR, startedAt: ctx.currentTime };
+      this.recorder = { sp, sink, level, chunksL, chunksR, startedAt: ctx.currentTime };
       this._changed();
     }
 
@@ -1556,7 +1560,7 @@
     stopRecording() {
       const r = this.recorder;
       if (!r) return null;
-      this.post.disconnect(r.sp); r.sp.disconnect(); r.sink.disconnect();
+      this.post.disconnect(r.level); r.level.disconnect(); r.sp.disconnect(); r.sink.disconnect();
       this.recorder = null;
       const total = r.chunksL.reduce((n, c) => n + c.length, 0);
       const L = new Float32Array(total), R = new Float32Array(total);

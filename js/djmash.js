@@ -337,7 +337,7 @@
     if (d.op === 'measure') {                      // from the drums' two ends
       const read = (ch, from, n, out) => { const late = from >= d.end && d.end > 0, x = (late ? d.tail : d.head)[ch - 2], a = from - (late ? d.end : 0); for (let i = 0; i < n; i++) out[i] = x[a + i] || 0; };
       root.postMessage({ ok: M.measure({ rate: d.rate, frames: d.frames, read }, {}) });
-    } else if (d.op === 'rank') { root.postMessage({ ok: T.rank(d.base, d.guests, nearest) });
+    } else if (d.op === 'rank') { root.postMessage({ ok: T.rank(d.base, d.guests, nearest, d.stems) });
     } else if (d.op === 'look' || d.op === 'layer') {        // a whole song's stems: st[i] = [L, R] or null
       try {
         const { st, rate, frames } = d.src, src = { rate, frames, read(ch, from, n, out) { out.fill(0, 0, n); const s = st[ch >> 1]; if (!s) return; const x = s[ch & 1], a = Math.max(0, from), b = Math.min(x.length, from + n); if (b > a) out.set(x.subarray(a, b), a - from); } };

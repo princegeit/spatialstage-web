@@ -43,7 +43,7 @@
   #nowBar #progressRow .time-label { font-size: 0.8rem; color: #ccc; }
   #nowBar #volumeRow .field-label { margin: 0; white-space: nowrap; }
   .nb-song { min-width: 0; } .nb-title { font-size: 1.12rem; font-weight: 700; color: #fff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.25; }
-  .nb-facts { display: flex; gap: 10px; align-items: baseline; font-size: 0.78rem; color: #a8a8ad; white-space: nowrap; overflow: hidden; } .nb-facts b { color: #0f8; font-weight: 700; font-variant-numeric: tabular-nums; } .nb-facts span:last-child { overflow: hidden; text-overflow: ellipsis; }
+  .nb-facts { display: flex; gap: 10px; align-items: baseline; font-size: 0.78rem; color: #a8a8ad; white-space: nowrap; overflow: hidden; } .nb-facts b { color: #0f8; font-weight: 700; font-variant-numeric: tabular-nums; } .nb-facts span:last-child { overflow: hidden; text-overflow: ellipsis; } .nb-facts.bad > :not(.nb-ill):not(.nb-help) { display: none; } .nb-ill { color: #ff9d8a; overflow: hidden; text-overflow: ellipsis; } .nb-ill[hidden], .nb-help[hidden] { display: none; } .nb-help { flex: none; height: 22px; padding: 0 10px; border: 0; border-radius: 6px; background: #ff9d8a; color: #2a0d06; font: inherit; font-weight: 700; cursor: pointer; }
   .nb-stems { grid-column: 1 / -1; display: flex; gap: 6px; min-width: 0; overflow-x: auto; scrollbar-width: none; } .nb-stems::-webkit-scrollbar { display: none; } .nb-stems[hidden] { display: none; }
   .nb-stem { --c: #888; position: relative; flex: 1 1 0; min-width: 104px; max-width: 260px; padding: 4px 8px 6px; border: 0; border-radius: 7px; background: rgba(255,255,255,0.05); color: #ddd; text-align: left; cursor: pointer; overflow: hidden; }
   .nb-stem:hover { background: rgba(255,255,255,0.1); } .nb-stem b { display: block; font-size: 0.72rem; font-weight: 700; color: var(--c); } .nb-stem span { display: block; font-size: 0.72rem; color: #c4c4c8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -189,9 +189,9 @@
 
   function create(host) {
     style();
-    const cards = {}, chips = {}, el = h('div'), title = h('div', 'nb-title'), facts = h('div', 'nb-facts'), bpm = h('b'), key = h('span'), more = h('span'), stems = h('div', 'nb-stems'), song = h('div', 'nb-song');
+    const cards = {}, chips = {}, el = h('div'), title = h('div', 'nb-title'), facts = h('div', 'nb-facts'), bpm = h('b'), key = h('span'), more = h('span'), ill = h('span', 'nb-ill'), help = h('button', 'nb-help'), stems = h('div', 'nb-stems'), song = h('div', 'nb-song');
     let lib = {}, asked = 0, sort = { by: 'mine', down: false };
-    el.id = 'nowBar'; el.setAttribute('role', 'region'); el.setAttribute('aria-label', 'Now playing'); facts.append(bpm, key, more); song.append(title, facts);
+    el.id = 'nowBar'; el.setAttribute('role', 'region'); el.setAttribute('aria-label', 'Now playing'); help.type = 'button'; ill.setAttribute('role', 'status'); facts.append(ill, help, bpm, key, more); song.append(title, facts);
     const got = (id) => document.getElementById(id); el.append(got('transportBar'), song, got('progressRow'), got('volumeRow'), stems); document.body.insertBefore(el, got('app'));
     new ResizeObserver(() => document.documentElement.style.setProperty('--bar', (el.offsetHeight ? el.offsetHeight : 0) + 'px')).observe(el);
 
@@ -199,18 +199,18 @@
     const HOW = { live: 'taken apart live', inst: 'instrument', dev: 'live input', link: 'online audio' };
     const plays = (v, s) => { const t = v && v.stems[s]; return (t && t.slots.find((x) => x && x.id === t.cur)) || null; };
     function heard(s) {
-      const n = host.now(), v = host.session(), t = v && v.stems[s], x = plays(v, s), isIn = host.isInput(s), why = host.absent(s), base = PARTS.has(s) ? 'drums' : s, up = UNDER[s], u = up && plays(v, up); let what = '', how = '', kind = 'none', quiet = false, warn = false;
+      const n = host.now(), v = host.session(), t = v && v.stems[s], x = plays(v, s), isIn = host.isInput(s), why = host.absent(s), base = PARTS.has(s) ? 'drums' : s, up = UNDER[s], u = up && plays(v, up), { short, brief } = window.SSSessionUI; let what = '', few = '', how = '', kind = 'none', quiet = false, warn = false;      // few: the same in few words
       if (x && x.kind !== 'song') {
-        what = x.title; kind = 'other'; how = x.error || x.say || (x.kind !== 'clip' ? HOW[x.kind] : x.part === 'all' ? 'the whole song' : 'its ' + (word[x.part] || x.part)); warn = !!x.error; quiet = warn || (x.kind === 'clip' && !n.playing); if (x.kind === 'clip' && !n.playing) how = 'paused';
-      } else if (!isIn && up && (!x || x.kind === 'song') && u && (u.kind === 'live' || (PARTS.has(s) && u.kind !== 'song'))) { what = host.title(up) + ' has it'; how = u.title; quiet = true; }
+        what = x.title; few = brief(x); kind = 'other'; how = x.error || x.say || (x.kind !== 'clip' ? HOW[x.kind] : x.part === 'all' ? 'the whole song' : 'its ' + (word[x.part] || x.part)); warn = !!x.error; quiet = warn || (x.kind === 'clip' && !n.playing); if (x.kind === 'clip' && !n.playing) how = 'paused';
+      } else if (!isIn && up && (!x || x.kind === 'song') && u && (u.kind === 'live' || (PARTS.has(s) && u.kind !== 'song'))) { what = host.title(up) + ' has it'; how = brief(u); quiet = true; }
       else if (!isIn && t && t.cur === 'none' && n.title) { what = 'Stopped'; how = 'start a slot below'; quiet = true; }
       else if (!isIn && !why && n.title) {
-        const w = host.dj(), j = w && w.stems && w.stems.find((q) => q.stem === base); what = j && j.from ? j.from : n.title; kind = j && j.from && j.from !== n.title ? 'other' : 'song'; how = j && j.to && j.to !== j.from ? '→ ' + j.to : n.playing ? '' : 'paused'; quiet = !n.playing;
+        const w = host.dj(), j = w && w.stems && w.stems.find((q) => q.stem === base); what = j && j.from ? j.from : n.title; few = short(what); kind = j && j.from && j.from !== n.title ? 'other' : 'song'; how = j && j.to && j.to !== j.from ? '→ ' + short(j.to) : n.playing ? '' : 'paused'; quiet = !n.playing;
       }
-      const next = t && t.next && t.next !== t.cur && t.slots.find((q) => q && q.id === t.next); if (next) { how = 'next: ' + (next.kind === 'song' ? 'the song' : next.title) + (next.say ? ' (' + next.say + ')' : ''); if (!what) { what = 'Nothing yet'; quiet = true; } }
+      const next = t && t.next && t.next !== t.cur && t.slots.find((q) => q && q.id === t.next); if (next) { how = 'next: ' + (next.kind === 'song' ? 'the song' : brief(next)) + (next.say ? ' (' + next.say + ')' : ''); if (!what) { what = 'Nothing yet'; quiet = true; } }
       if (!what) { what = isIn ? 'Nothing yet' : why || 'No song loaded'; how = ''; quiet = true; }
       else if (host.muted(s)) { how = 'muted'; quiet = warn = true; } else if (host.silent(s)) { how = 'silent: another stem is on solo'; quiet = warn = true; }
-      return { what, how, kind, quiet, warn };
+      return { what, few: few || what, how, kind, quiet, warn };
     }
 
     /* the lower half of a card */
@@ -233,7 +233,7 @@
     function draw() {
       for (const s of host.stems) {
         const k = cards[s]; if (!k || k.card.hidden) continue; const x = heard(s);
-        set(k.what, x.what); set(k.how, x.how || (x.kind === 'song' ? 'its own ' + (word[s] || s) : '')); tip(k.now, x.what + (x.how ? ' — ' + x.how : '')); cls(k.now, 'off', x.quiet); cls(k.now, 'warn', x.warn);
+        set(k.what, x.few); set(k.how, x.how || (x.kind === 'song' ? 'its own ' + (word[s] || s) : '')); tip(k.now, x.what + (x.how ? ' — ' + x.how : '')); cls(k.now, 'off', x.quiet); cls(k.now, 'warn', x.warn);
         const m = host.motion(s); if (k.motion.value !== m && !isOpen(k.motion)) k.motion.value = m; cls(k.motion, 'on', m !== 'none');
         for (const w of ['input', 'motion', 'effect']) if (k[w + 'More']) cls(k[w + 'More'], 'open', host.opened(s, w));
         const e = String(host.effect(s)); if (k.effect.value !== e && !isOpen(k.effect)) k.effect.value = e; cls(k.effect, 'on', e !== '0');
@@ -243,7 +243,8 @@
     /* the bar */
     const round = (v) => (Math.round(v * 10) / 10).toString();
     function bar() {
-      const n = host.now(), v = host.session(), f = lib[n.name] || {}, live = v && v.song && v.song.name === n.name && v.beat && !v.beat.at ? 60 / v.beat.P : null, t = live || f.bpm, w = host.dj();
+      const n = host.now(), bad = n.trouble || ''; cls(facts, 'bad', !!bad); set(ill, bad); ill.hidden = !bad; help.hidden = !(bad && n.help); if (n.help) { set(help, n.help.text); help.onclick = n.help.go; }
+      const v = host.session(), f = lib[n.name] || {}, live = v && v.song && v.song.name === n.name && v.beat && !v.beat.at ? 60 / v.beat.P : null, t = live || f.bpm, w = host.dj();
       set(title, n.title || (n.sep ? 'Live separate' : 'No song loaded')); tip(title, n.title || ''); set(bpm, n.title && t ? (!live && f.loose ? '~' : '') + round(t) + ' BPM' : ''); bpm.hidden = !bpm.textContent;
       const c = f.camelot || (live && v.camelot) || '', kn = f.key || (live && v.key) || ''; set(key, n.title && c ? 'Key ' + c + (kn ? ' (' + kn + ')' : '') : ''); key.hidden = !key.textContent;
       const next = w && w.next ? 'next: ' + w.next.title : ''; set(more, n.loading !== null && n.loading !== undefined ? 'loading ' + Math.round(n.loading * 100) + '%' : !n.title ? (n.sep ? 'takes the sound that comes in apart' : 'pick one from Songs') : [n.playing ? '' : 'paused', w && w.mixing ? 'mixing' : '', next].filter(Boolean).join(' · '));
@@ -251,7 +252,7 @@
       for (const s of host.stems) {
         const x = host.absent(s) && !(host.isInput(s)) ? null : heard(s), on = x && x.kind !== 'none'; let k = chips[s]; if (!on) { if (k) k.b.hidden = true; continue; } shown++;
         if (!k) { const b = h('button', 'nb-stem'); b.type = 'button'; b.style.setProperty('--c', host.colour(s)); k = chips[s] = { b, n: h('b', '', host.title(s)), t: h('span'), i: h('i') }; b.append(k.n, k.t, k.i); b.addEventListener('click', () => go(s)); const after = host.stems.slice(0, host.stems.indexOf(s)).reverse().map((q) => chips[q] && chips[q].b).find(Boolean); if (after) after.after(b); else stems.prepend(b); }
-        k.b.hidden = false; const same = x.kind === 'song' && x.what === n.title; set(k.t, same ? x.how || 'this song' : x.quiet && x.warn ? x.how : x.what); tip(k.b, `${host.title(s)}: ${x.what}${x.how ? ' — ' + x.how : ''}`); cls(k.b, 'quiet', x.quiet); cls(k.b, 'other', x.kind === 'other' && !x.quiet);
+        k.b.hidden = false; const same = x.kind === 'song' && x.what === n.title; set(k.t, same ? x.how || 'this song' : x.quiet && x.warn ? x.how : x.few); tip(k.b, `${host.title(s)}: ${x.what}${x.how ? ' — ' + x.how : ''}`); cls(k.b, 'quiet', x.quiet); cls(k.b, 'other', x.kind === 'other' && !x.quiet);
       }
       stems.hidden = !shown;
     }
