@@ -24,12 +24,13 @@
       w.postMessage(job, transfer);
     });
   }
-  // Finds the kick, from the drums' two ends.
-  function measure(src) {
+  // Finds the kick, from the drums' two ends; where these do not say it, from all of them.
+  async function measure(src) {
       const n = Math.min(src.frames, Math.ceil(src.rate * (M.LOOK_S + 1))), end = src.frames - n;
       const cut = (from) => [2, 3].map((ch) => { const a = new Float32Array(n); src.read(ch, from, n, a); return a; });
       const head = cut(0), tail = cut(end);
-      return work({ op: 'measure', rate: src.rate, frames: src.frames, n, end, head, tail }, [...head, ...tail].map((a) => a.buffer));
+      const m = await work({ op: 'measure', rate: src.rate, frames: src.frames, n, end, head, tail }, [...head, ...tail].map((a) => a.buffer)); if (end <= 0 || M.steady(m)) return m;
+      const all = [2, 3].map((ch) => { const a = new Float32Array(src.frames); src.read(ch, 0, src.frames, a); return a; }); return work({ op: 'measure', rate: src.rate, frames: src.frames, n: src.frames, end: 0, head: all, tail: [] }, all.map((a) => a.buffer));
   }
 
   // A decoded song as djmix reads it. Each stem is { off, L, R }: once a part is rendered only its tail is kept.

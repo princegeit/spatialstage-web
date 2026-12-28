@@ -2,10 +2,11 @@
 // the browser's own folder picker, and what is needed to separate one while it plays: decklive.js in a worker, with SpatialStage
 // Helper ("quick", from 1.7 on). Nothing is written in the folder, and the songs stay on this PC.
 //
-//   const music = SSMusic.create({ fileOf(name), changed(), sound(k, run, at, [L, R]) })    fileOf: the file of an unsplit song in the playlist, or null
+//   const music = SSMusic.create({ fileOf(name), changed(), sound(k, run, at, [L, R]), heard(name, peaks) })    fileOf: the file of an unsplit song in the playlist, or null. heard: more of
+//        a song was separated for a slot: how loud its stems are along it, as decklive.js Shelf has it
 //   music.list({ q, from, count })   music.pick()   music.again()   music.remove(folder)     see sessionui.js page.music
 //   music.has(name)  music.find(name)  music.file(name) async
-//   music.start(k, o, { say, wave, run })   async: decklive.js start, with a worker of its own      music.live(op, ...)   the rest of it
+//   music.start(k, o, { say, there, run })   async: decklive.js start, with a worker of its own      music.live(op, ...)   the rest of it
 //   run = music.own(file, o, { part(at, { stem: [L, R] }, start, end), told(m) })    the song that plays itself, into its stems: decklive.js own     music.unown(run)
 //   music.lack   why nothing can be separated here, as far as that is known, or ''
 (function () {
@@ -20,7 +21,7 @@
     } catch (e) { ok(null); }
   });
 
-  function create({ fileOf, changed, sound }) {
+  function create({ fileOf, changed, sound, heard = () => {} }) {
     let folders = [], songs = [], byName = new Map(), scanning = 0, shut = [];       // folders: { name, handle }; shut: known from last time
     const sort = () => { songs.sort((a, b) => order(a.folder, b.folder) || order(a.title, b.title)); byName = new Map(songs.map((s) => [s.name, s])); changed(); };
     const add = (root, path, get) => { const parts = path.split('/'), title = parts.pop().replace(/\.[^.]+$/, ''), folder = parts.pop() || root; songs.push({ name: `music:${root}/${path}`, title, folder, root, get, find: (title + ' ' + folder).toLowerCase() }); };
@@ -68,11 +69,11 @@
       const w = worker = new Worker(WORKER);
       w.onmessage = async ({ data: d }) => {
         if (d.call) { try { const ok = await io[d.what](...d.x); w.postMessage({ answer: d.call, ok }, d.what === 'load' ? ok.map((a) => a.buffer) : []); } catch (e) { w.postMessage({ answer: d.call, no: e.message || String(e) }); } return; }
-        if (d.sound) return void sound(...d.sound);
+        if (d.sound) return void sound(...d.sound); if (d.heard) return void heard(...d.heard);
         if (d.own) { const [n, ...x] = d.own, o = owns.get(n); if (o) o.part(...x); return; }
         if (d.told) { const [n, m] = d.told, o = owns.get(n); if (o) { if (m.no !== undefined) owns.delete(n); o.told(m); } return; }
         const [, run, m] = d.tell, r = runs.get(run); if (!r) return;
-        if (m.say !== undefined) r.say(m.say); else if (m.ready) { r.ready = true; if (r.there) r.there(m.ready.from); r.ok(Object.assign(m.ready, { run })); } else if (m.join || m.from === null) { if (r.there) r.there(m.from); } else if (m.wave) r.wave(m.wave); else if (m.error) { runs.delete(run); if (r.ready) r.say('It stopped: ' + m.error); else r.no(new Error(m.error)); }
+        if (m.say !== undefined) r.say(m.say); else if (m.ready) { r.ready = true; if (r.there) r.there(m.ready.from); r.ok(Object.assign(m.ready, { run })); } else if (m.join || m.from === null) { if (r.there) r.there(m.from); } else if (m.error) { runs.delete(run); if (r.ready) r.say('It stopped: ' + m.error); else r.no(new Error(m.error)); }
       };
       w.onerror = (e) => { if (worker !== w) return; worker = null; w.terminate(); for (const r of runs.values()) if (r.ready) r.say('It stopped. Drag it here again.'); else r.no(new Error(e.message || 'the separator stopped')); runs.clear(); for (const [n, o] of [...owns]) { owns.delete(n); o.told({ no: 'the separator stopped' }); } };
       return w;

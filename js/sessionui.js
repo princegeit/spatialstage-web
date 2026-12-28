@@ -1,11 +1,12 @@
 // The session on the screen, the same on both pages (the rig loads this from /shared/): slots in the stems' cards and scenes beside
-// them; the arrangement, which is the same turned on its side, along the song; and at the right the sources to drag there, and
-// the saved remixes. What it shows is session.js view(), what it wants goes to session.js handle().
+// them; under them the beat view: the song and every stem that plays another one, each in time with it, to see and to drag; the arrangement,
+// which is the same turned on its side, along the song; and at the right the sources to drag there, and the saved remixes. What it shows is session.js view(), what it wants goes to session.js handle().
 //
 //   const ui = SSSessionUI.create(page)     ui.el the window with the sources     ui.state(view)  ui.refresh()  ui.musicChanged()  ui.music()
 //     page.send(m), panel (the window with the stems), grid (the cards), card(s), title(s), colour(s), muted(s), setMuted(s, on)
 //     page.now() { name, title, playing, position, duration }   seek(t)   load(name)   songs() [{ name, title, duration }]
-//     page.library() async          wave(id) async Uint8Array, 150 x 3 a second          stemWaves(id) async: { stem: Uint8Array }, 30 a second
+//     page.library() async          wave(id) async Uint8Array, 150 x 3 a second          stemWaves(id) async: { stem: Uint8Array }, 30 a second (of a song that is not split: the
+//       stems as far as they were separated, 0: not known, and `all`)
 //     page.instruments [{ id, name }]    devices() [{ value, label }]    askDevices() or null    live() [{ title, sub, src }]
 //     page.settings(stem, slot)     what else can be set of this source       music   { list, browse, add, remove, pick, again }
 //     level(s)   how loud that stem is now, 0..1: what comes in live is drawn from it
@@ -41,6 +42,14 @@
   .ss-scenes { order: 2; position: sticky; right: 0; flex: 0 0 116px; z-index: 3; background: #1b1b1e; border-left: 1px solid #333; padding: 0 8px; font-size: .74rem; } .ss-scenes h3 { margin: 10px 0 0; font-size: .74rem; font-weight: 600; color: #a8a8ad; } .ss-scenes .pad { overflow: hidden; } .ss-scene { display: block; width: 100%; background: #2a2a2f; color: #ddd; text-align: left; padding: 0 8px; font: inherit; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } .ss-scene:hover { background: #3a3a40; }
   @media (prefers-reduced-motion: reduce) { .ss-go.next, .ss-bar .sep.busy::before { animation: none; } .ss-go.next { outline: 1px dashed #fff; outline-offset: -2px; } }
 
+  .quick-row.ss-quick { flex-wrap: wrap; } .quick-row.ss-quick button { flex: 1 0 84px; }
+  .ss-beat { margin-top: 10px; border: 1px solid #2c2c30; border-radius: 8px; background: #0b0b0d; overflow: hidden; } .ss-beat[hidden] { display: none; } .ss-beat > p { margin: 0; padding: 11px 12px; color: #96969c; font-size: .76rem; line-height: 1.4; }
+  .ss-br { --c: #c8c8ce; display: flex; height: 74px; border-top: 1px solid #222; } .ss-br:first-child { border-top: 0; height: 44px; }
+  .ss-bl { flex: none; width: 236px; box-sizing: border-box; min-width: 0; padding: 3px 7px; display: flex; flex-direction: column; justify-content: center; gap: 2px; border-right: 1px solid #222; border-left: 4px solid var(--c); font-size: .72rem; }
+  .ss-bl .n { display: flex; gap: 6px; min-width: 0; white-space: nowrap; line-height: 16px; } .ss-bl .n b { flex: none; color: var(--c); text-transform: uppercase; letter-spacing: .04em; } .ss-bl .n span { overflow: hidden; text-overflow: ellipsis; color: #eee; }
+  .ss-bl small { color: #a8a8ad; font-size: .66rem; line-height: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; } .ss-bl small.bad { color: #ff9d8a; }
+  .ss-bl .bt { display: flex; gap: 4px; } .ss-bl .bt .ss-b { flex: 1; min-width: 0; height: 26px; margin: 0; padding: 0; font-size: .86rem; } .ss-bl .bt .ss-b.on { background: var(--c); border-color: var(--c); color: #111; } .ss-bl .bt .ss-b.next { animation: ssNext .4s steps(2, jump-none) infinite alternate; }
+  .ss-bw { position: relative; flex: 1; min-width: 0; overflow: hidden; touch-action: pan-y; } .ss-bw canvas { position: absolute; left: 0; top: 0; height: 100%; will-change: transform; } .ss-br.moves .ss-bw canvas { cursor: ew-resize; } .ss-bw i { position: absolute; top: 0; bottom: 0; left: 25%; width: 2px; margin-left: -1px; background: #fff; pointer-events: none; } .ss-bw i[hidden] { display: none; }
   .ss-wide > .quick-row { display: none; } .ss-arr { position: relative; overflow: auto; max-height: calc(100dvh - var(--bar, 0px) - 126px); min-height: 220px; border: 1px solid #2c2c30; border-radius: 8px; background: #08080a; scrollbar-width: thin; scrollbar-color: rgba(255,255,255,.25) transparent; } .ss-arr[hidden] { display: none; } .ss-in { position: relative; min-width: 100%; padding-bottom: 8px; }
   .ss-row { display: flex; } .ss-h { position: sticky; left: 0; z-index: 4; flex: none; width: ${HEAD}px; box-sizing: border-box; display: flex; align-items: center; gap: 6px; padding: 0 8px 0 6px; font-size: .76rem; min-width: 0; }
   /* A stem: a band in its colour, with what is heard. Under it, further in and darker: what can play there. */
@@ -50,7 +59,7 @@
   .ss-h .tw, .ss-h .mute, .ss-h .hand { border: 0; background: none; color: #ccc; font: inherit; cursor: pointer; } .ss-h .tw { flex: none; width: 20px; height: 34px; padding: 0; font-size: 1.15rem; } .ss-h .tw:hover { color: #fff; } .ss-h svg { flex: none; width: 21px; height: 21px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; } .ss-h .t { flex: 1; min-width: 0; font-size: .82rem; font-weight: 800; letter-spacing: .04em; text-transform: uppercase; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .ss-h .mute { flex: none; height: 22px; padding: 0 7px; border: 1px solid rgba(255,255,255,.2); border-radius: 6px; background: rgba(255,255,255,.07); color: #9a9a9a; font-size: .6rem; font-weight: 800; letter-spacing: .04em; } .ss-h .mute[aria-pressed="true"] { background: rgba(255,60,60,.28); border-color: #f55; color: #f88; } .ss-h .hand { position: absolute; left: 32px; bottom: 2px; padding: 0; color: #ffb86b; font-size: .66rem; line-height: 14px; } .ss-h .hand:hover { text-decoration: underline; } .ss-h .hand[hidden] { display: none; }
   .ss-lane { position: relative; flex: 1; height: 62px; overflow: clip; } .ss-by { position: sticky; left: ${HEAD + 10}px; z-index: 2; width: max-content; max-width: 420px; margin-top: 21px; padding: 2px 9px; border-radius: 9px; background: #000c; color: #ffb86b; font-size: .7rem; line-height: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none; } .ss-by[hidden] { display: none; } .ss-sub .ss-lane { height: 40px; } .ss-lane .grid { position: absolute; top: 0; bottom: 0; width: 1px; background: rgba(255,255,255,.07); pointer-events: none; } .ss-sub .grid { background: rgba(255,255,255,.04); } .ss-lane.off > .ss-clip { filter: grayscale(1); opacity: .35; } .ss-lane.heard > .ss-clip { opacity: .14; } .ss-lane > .ss-live { position: absolute; top: 3px; bottom: 3px; left: 0; height: calc(100% - 6px); pointer-events: none; } .ss-lane[data-src] { cursor: copy; }
-  .ss-clip { position: absolute; top: 3px; bottom: 3px; box-sizing: border-box; border: 1px solid var(--k, var(--c)); border-radius: 4px; overflow: hidden; background: color-mix(in srgb, var(--k, var(--c)) 20%, #111); cursor: grab; touch-action: none; } .ss-clip canvas { position: absolute; left: 0; top: 0; width: 100%; height: 100%; } .ss-clip.song { border-color: transparent; background: none; cursor: default; touch-action: auto; pointer-events: none; }
+  .ss-clip { position: absolute; top: 3px; bottom: 3px; box-sizing: border-box; border: 1px solid var(--k, var(--c)); border-radius: 4px; overflow: hidden; background: color-mix(in srgb, var(--k, var(--c)) 20%, #111); cursor: grab; touch-action: none; } .ss-clip canvas { position: absolute; left: 0; top: 0; width: 100%; height: 100%; } .ss-clip.song { border-color: transparent; background: none; cursor: default; touch-action: auto; pointer-events: none; } .ss-clip.hand { border-style: dashed; cursor: default; pointer-events: none; } .ss-lane.off > .ss-clip.hand { filter: none; opacity: 1; }
   .ss-clip .cap { position: absolute; left: 0; right: 0; top: 0; height: 15px; padding: 0 5px; background: var(--k, var(--c)); color: #0b0b0d; font-size: .66rem; font-weight: 700; line-height: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } .ss-clip.named canvas { top: 15px; height: calc(100% - 15px); }
   .ss-clip .e { position: absolute; top: 0; bottom: 0; width: 8px; cursor: ew-resize; } .ss-clip .e.r { right: 0; } .ss-clip:hover .e { background: rgba(255,255,255,.22); } .ss-clip .x { position: absolute; right: 9px; top: 0; height: 15px; line-height: 15px; border: 0; border-radius: 3px; background: #000c; color: #fff; padding: 0 6px; cursor: pointer; opacity: 0; } .ss-clip:hover .x, .ss-clip .x:focus-visible { opacity: 1; } @media (hover: none) { .ss-sub .ss-clip .x { opacity: 1; } } .ss-clip.thin .x { display: none; }
   .ss-clip.fit { border: 1px dashed #0f8; background: color-mix(in srgb, var(--c) 9%, #0d0d0f); cursor: pointer; touch-action: pan-x pan-y; } .ss-clip.fit canvas { opacity: .62; } .ss-clip.fit i { position: absolute; left: 4px; top: 50%; width: 18px; height: 18px; margin-top: -9px; border-radius: 9px; background: #0c2a1c; border: 1px solid #0f8; box-sizing: border-box; color: #0f8; font: 700 .8rem/16px system-ui, sans-serif; text-align: center; } .ss-clip.fit:hover, .ss-clip.fit:focus-visible { border-style: solid; } .ss-clip.fit:hover canvas, .ss-clip.fit:focus-visible canvas { opacity: 1; } .ss-clip.fit:hover i, .ss-clip.fit:focus-visible i { background: #0f8; color: #052; } .ss-clip.fit.thin i { left: 50%; margin-left: -9px; }
@@ -70,8 +79,8 @@
   .ss-line .r { display: flex; align-items: center; gap: 6px; margin: 8px 0 0; } .ss-line .r > span { flex: none; width: 58px; color: #a8a8ad; } .ss-line .r output { flex: 1; text-align: center; font-variant-numeric: tabular-nums; } .ss-line .r output.on { color: #0f8; } .ss-line .r .ss-b { flex: none; width: 40px; margin: 0; padding: 0; font-size: 1rem; } .ss-line .r .vol { flex: none; width: 42px; text-align: right; } .ss-line .r .seg { flex: 1; display: flex; border: 1px solid rgba(255,255,255,.22); border-radius: 8px; overflow: hidden; } .ss-line .r .seg button { flex: 1; height: 30px; border: 0; background: #222226; color: #bbb; font: inherit; cursor: pointer; } .ss-line .r .seg button[aria-pressed="true"] { background: #0f8; color: #052; font-weight: 700; } .ss-line .r .seg button:disabled { opacity: .4; cursor: default; } .ss-line .end { display: flex; gap: 6px; margin-top: 10px; } .ss-line .end .ss-b { margin: 0; } .ss-line .end .ss-b[hidden] { display: none; }
   .ss-to { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); z-index: 56; width: min(560px, calc(100vw - 24px)); box-sizing: border-box; padding: 12px; border: 1px solid #444; border-radius: 12px; background: #1f1f23; box-shadow: 0 12px 34px #000c; font-size: .8rem; } .ss-to div { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; } .ss-to .ss-b { border-color: var(--c, #555); }
   @media (max-width: 899px) { #app > #srcCol { flex: 1 1 100%; } .ss-by { left: ${NARROW + 8}px; max-width: 180px; } .ss-h { width: ${NARROW}px; gap: 4px; padding-right: 5px; } .ss-track .ss-h { flex-wrap: wrap; align-content: center; } .ss-track .ss-h .t { flex: 1 0 60px; } .ss-h .tw { height: 24px; } .ss-h .hand { position: static; order: 3; flex: 1; text-align: left; white-space: nowrap; overflow: hidden; } .ss-sub .ss-slot { margin-left: 14px; } .ss-sub .ss-h::before, .ss-sub .ss-h::after { left: 8px; } .ss-sub .ss-h::after { width: 8px; } .ss-sub .ss-slot .next1, .ss-h .hand .lg { display: none; } .ss-bar { margin-right: 26px; } .stem-grid > .stem-card { flex-basis: 158px; } .ss-scenes { flex-basis: 84px; } }
-  @media (pointer: coarse) { .ss-slot, .ss-scene { height: 40px; } .ss-sub .ss-lane { height: 46px; } .ss-ai, .ss-h .mute { height: 28px; padding: 0 10px; } .ss-go { width: 38px; } .ss-slot .m, .ss-slot .a { width: 32px; } .ss-src { min-height: 40px; } .ss-src .tw, .ss-src .pl { width: 30px; height: 36px; } }
-  @media (max-width: 599px) { .ss-scenes { position: static; } .ss-bar { gap: 6px; flex-wrap: nowrap; overflow-x: auto; margin-right: 0; padding-bottom: 4px; scrollbar-width: none; } .ss-bar::-webkit-scrollbar { display: none; } .ss-bar > * { flex: none; } .ss-h { width: ${SMALL}px; } .ss-by { left: ${SMALL + 6}px; } .ss-sub .ss-lane { height: 46px; } .ss-sub .ss-slot { height: 42px; } .ss-sub .ss-go { width: 28px; } .ss-sub .ss-slot .m, .ss-sub .ss-slot .dup, .ss-sub .ss-slot small:not(.bad) { display: none; } .ss-sub .ss-slot .b > span { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; font-size: .68rem; overflow-wrap: anywhere; } }
+  @media (pointer: coarse) { .ss-br { height: 84px; } .ss-bl .bt .ss-b { height: 34px; } .ss-slot, .ss-scene { height: 40px; } .ss-sub .ss-lane { height: 46px; } .ss-ai, .ss-h .mute { height: 28px; padding: 0 10px; } .ss-go { width: 38px; } .ss-slot .m, .ss-slot .a { width: 32px; } .ss-src { min-height: 40px; } .ss-src .tw, .ss-src .pl { width: 30px; height: 36px; } }
+  @media (max-width: 599px) { .quick-row.ss-quick button { flex-basis: 40%; } .ss-br, .ss-br:first-child { flex-direction: column; height: auto; } .ss-bl { width: auto; border-right: 0; padding: 5px 7px; } .ss-bw { flex: none; height: 52px; } .ss-scenes { position: static; } .ss-bar { gap: 6px; flex-wrap: nowrap; overflow-x: auto; margin-right: 0; padding-bottom: 4px; scrollbar-width: none; } .ss-bar::-webkit-scrollbar { display: none; } .ss-bar > * { flex: none; } .ss-h { width: ${SMALL}px; } .ss-by { left: ${SMALL + 6}px; } .ss-sub .ss-lane { height: 46px; } .ss-sub .ss-slot { height: 42px; } .ss-sub .ss-go { width: 28px; } .ss-sub .ss-slot .m, .ss-sub .ss-slot .dup, .ss-sub .ss-slot small:not(.bad) { display: none; } .ss-sub .ss-slot .b > span { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; font-size: .68rem; overflow-wrap: anywhere; } }
   `;
   const barName = (b) => (b < 0 ? '−' + -b : String(b + 1));      // before the first bar they are counted backwards: … −2, −1, 1, 2 …
   const barsOf = (runs) => { const l = runs.map(([a, n]) => `${barName(a)} to ${barName(a + n - 1)}`); return 'bars ' + (l.length > 3 ? l.slice(0, 3).join(', ') + ` and ${l.length - 3} more` : l.join(', ').replace(/, ([^,]*)$/, ' and $1')); };
@@ -84,14 +93,15 @@
   class SessionUI {
     constructor(page) {
       this.page = page; this.view = null; this.lib = {}; this.waves = new Map(); this.last = new Map(); this.sig = {}; this.mode = pref('view', 'session') === 'arrangement' ? 'arrangement' : 'session'; this.zoom = clamp(pref('zoom', 0), 0, ZOOM.length - 1); this.closed = new Set(pref('closed', [])); this.open = new Set(); this.tab = 'sources'; this.mus = null; this.carry = null;
-      const st = h('style', '', CSS); st.id = 'ssSessionCss'; document.head.append(st); this._bar(); this._scenes(); this._arr(); this._browser(); this._drag(); this._show();
+      this.rows = new Map(); this.focus = {}; this.news = new Map(); this.fetching = new Set();
+      const st = h('style', '', CSS); st.id = 'ssSessionCss'; document.head.append(st); this._bar(); this._scenes(); this._beatView(); this._arr(); this._browser(); this._drag(); this._show();
       addEventListener('keydown', (e) => {
         if (e.key === 'Escape') { this._closePop(); this._closeTo(); }
         if (e.key !== 'Tab' || e.shiftKey || e.ctrlKey || e.altKey || e.metaKey || e.defaultPrevented || (e.target.closest && e.target.closest('input, textarea, select, .ss-pop, .ss-to, #startOverlay')) || !page.panel.offsetParent) return; e.preventDefault(); this._mode(this.mode === 'session' ? 'arrangement' : 'session');
       });
       addEventListener('pointerdown', (e) => { if (this.pop && !this.pop.contains(e.target)) this._closePop(); if (this.to && !this.to.contains(e.target)) this._closeTo(); }, true);
       this.heard = {}; this.heardOf = null; this.was = null; setInterval(() => { if (!document.hidden) this._listen(); }, 1000 / LIVE_RATE);
-      new ResizeObserver(() => { if (this.mode === 'arrangement') { this.sig.arr = ''; this._soon(); } else this._align(); }).observe(page.panel);
+      new ResizeObserver(() => { if (this.mode === 'arrangement') { this.sig.arr = ''; this._soon(); } else { this._align(); this._beatRun(); } }).observe(page.panel);
     }
     send(m) { this.page.send(m); }
 
@@ -106,10 +116,11 @@
       this.recB = button('rec', 'Write to arrangement', () => this.send({ record: this.recB.getAttribute('aria-checked') !== 'true' }), 'Write to arrangement: what you start by hand is written there as clips'); this.recB.setAttribute('role', 'switch');
       this.saveB = button('', 'Save remix', () => { this.send({ save: '' }); this._tab('saved'); if (p.showSources) p.showSources(); }, 'Save the slots, the arrangement and what you played as a remix');
       this.zoomBox = h('span', 'seg'); this.zoomBox.append(button('', '−', () => this._zoom(-1), 'Zoom out: more of the song'), h('span', 'z', 'Zoom'), button('', '+', () => this._zoom(1), 'Zoom in: bigger')); bar.append(seg, this.sepB, ql, this.backB, this.undoB, this.recB, this.saveB, this.zoomBox); if (p.add) { p.add.textContent = '+ Add stem'; const r = p.add.closest('.quick-row'); bar.append(p.add); if (r && !r.children.length) r.remove(); }
+      const quick = [...p.panel.querySelectorAll(':scope > .quick-row')]; for (const r of quick.slice(1)) { quick[0].append(...r.children); r.remove(); } if (quick.length) quick[0].classList.add('ss-quick');      // in one line: the beat view wants the room
       this.say = h('p', 'ss-say'); this.say.setAttribute('aria-live', 'polite'); this.say.hidden = true; p.grid.before(bar, this.say);
     }
     _mode(m) { this.mode = m; keep('view', m); this._closePop(); this._show(); this.state(this.view); }
-    _show() { const a = this.mode === 'arrangement'; for (const m in this.modes) this.modes[m].setAttribute('aria-pressed', String(m === this.mode)); this.page.grid.hidden = a; this.arr.hidden = !a; cls(this.page.panel, 'ss-wide', a); this.zoomBox.hidden = !a; this.sig.arr = ''; if (a) this._run(); }
+    _show() { const a = this.mode === 'arrangement'; for (const m in this.modes) this.modes[m].setAttribute('aria-pressed', String(m === this.mode)); this.page.grid.hidden = a; this.arr.hidden = !a; cls(this.page.panel, 'ss-wide', a); this.zoomBox.hidden = !a; this.beatEl.hidden = a; this.sig.arr = ''; this.sig.beat = ''; if (a) this._run(); }
     _zoom(d) { const box = this.arr, mid = (box.scrollLeft + (box.clientWidth - headWide()) / 2) / Math.max(1, this.wide || 1); this.zoom = clamp(this.zoom + d, 0, ZOOM.length - 1); keep('zoom', this.zoom); this.sig.arr = ''; this._paintArr(); box.scrollLeft = mid * this.wide - (box.clientWidth - headWide()) / 2; }
 
     state(v) {
@@ -119,9 +130,14 @@
       const t = v.note || (v.replaying ? 'Preparing your remix. It starts by itself in a moment.' : sep.error || sep.say || v.why) || ''; set(this.say, t); this.say.hidden = !t; if (this.say.title !== t) this.say.title = t;
       const at = v.lib + '|' + (v.song ? v.song.name : ''); if (at !== this.libAt) { this.libAt = at; clearTimeout(this.libSoon); this.libSoon = setTimeout(() => this.page.library().then((l) => { this.lib = l || {}; this.sig.lib = ''; this._paintLib(); }, () => {}), 150); }
       for (const k of v.order) for (const x of v.stems[k].slots) if (x && x.wave) this.last.set(x.id, { wave: x.wave, first: x.first, len: x.len });
+      // Something was dropped on a stem: that is what its row of the beat view is about, until that stem plays something else.
+      const name = (v.song && v.song.name) || '', clips = new Set();
+      for (const k of v.order) for (const x of v.stems[k].slots) if (x && x.kind === 'clip') { clips.add(x.id); if (this.clips && this.clipsOf === name && !this.clips.has(x.id)) this.focus[k] = x.id; }
+      if (this.curs) for (const k of v.order) if (this.curs[k] !== v.stems[k].cur) delete this.focus[k];
+      this.clips = clips; this.clipsOf = name; this.curs = Object.fromEntries(v.order.map((k) => [k, v.stems[k].cur]));
       this._lineState(); this._soon();
     }
-    _soon() { if (this.due) return; this.due = true; requestAnimationFrame(() => { this.due = false; if (!this.view) return; if (this.mode === 'session') this._paintSlots(); else { this._paintArr(); this._run(); } this._paintLib(); }); }
+    _soon() { if (this.due) return; this.due = true; requestAnimationFrame(() => { this.due = false; if (!this.view) return; if (this.mode === 'session') { this._paintSlots(); this._paintBeat(); } else { this._paintArr(); this._run(); } this._paintLib(); }); }
     refresh() { this.sig = {}; this._soon(); }
 
     /* ---- waveforms: a byte for every moment, how loud it is ---- */
@@ -129,11 +145,12 @@
     // id: a clip's; or { stem } of the song itself. null: not there yet, it is asked for.
     _wave(id, stem) {
       const key = stem ? 'song ' + id : id; if (!id) return null; let w = this.waves.get(key);
-      const put = (x) => { const top = (a) => { let m = 1; for (const q of a) if (q > m) m = q; return m; }, all = {}; for (const k in x) all[k] = { a: x[k], top: top(x[k]) }; this.waves.set(key, all); this.sig = Object.assign({}, { lib: this.sig.lib }); this._soon(); };
+      const put = (x) => { const top = (a) => { let m = 20; for (const q of a) if (q > m) m = q; return m; }, all = {}; for (const k in x) all[k] = { a: x[k], top: top(x[k]) }; this.waves.set(key, all); this.sig.arr = ''; this.beatDirty = true; this._soon(); };      // top: of a silent one the little there is stays little
       // Of a song that is being separated more and more is known: what is there is shown until that has come.
-      const news = this.view && this.view.sep && stem && id === this.view.wave ? id + '|' + this.view.sep.news : null; if (news && news !== this.newsOf && !this.renewing) { const had = this.newsOf && this.newsOf.startsWith(id); this.newsOf = news; if (had && w) { this.renewing = true; this.page.stemWaves(id).then(put, () => {}).then(() => { this.renewing = false; }); } }
+      const v = this.view, news = !stem || !v ? undefined : id === v.wave ? v.sep && v.sep.news : v.fresh && v.fresh[id];
+      if (w && news !== undefined && this.news.get(key) !== news && !this.fetching.has(key)) { this.news.set(key, news); this.fetching.add(key); this.page.stemWaves(id).then(put, () => {}).then(() => { this.fetching.delete(key); }); }
       if (w === undefined) {
-        this.waves.set(key, null); while (this.waves.size > 90) this.waves.delete(this.waves.keys().next().value);
+        this.waves.set(key, null); this.news.set(key, news); while (this.waves.size > 90) this.waves.delete(this.waves.keys().next().value);
         (stem ? this.page.stemWaves(id) : this.page.wave(id).then((d) => { if (!d.length) throw new Error('not yet'); const n = Math.floor(d.length / 15), o = new Uint8Array(n); for (let i = 0; i < n; i++) { let m = 0; for (let j = 0; j < 15; j++) m = Math.max(m, d[i * 15 + j]); o[i] = m; } return { data: o }; }))
           .then(put, () => setTimeout(() => { if (this.waves.get(key) === null) this.waves.delete(key); this._soon(); }, 2500));
         return null;
@@ -141,19 +158,26 @@
       if (w && stem === 'all' && !w.all) { const l = Object.values(w), a = new Uint8Array(Math.max(0, ...l.map((q) => q.a.length))); let top = 1; for (const q of l) for (let i = 0; i < q.a.length; i++) if (q.a[i] > a[i]) top = Math.max(top, a[i] = q.a[i]); w.all = { a, top }; }
       return w && (w[stem || 'data'] || null);
     }
-    // What is seen of a stem of another song at a place of this one: { w, at(bar) -> the second of w that is heard there }. It is drawn from how loud that stem is along its own
-    // song, so it is right at once wherever it is put. q: a slot, a clip or a recommendation. null: that is not known (yet).
+    // What is seen of a stem of another song at a place of this one: { w, all, at(bar) -> the second of its song that is heard there }. It is drawn from how loud that stem is along
+    // its own song, so it is right at once wherever it is put; where that is not known yet (w), how loud all of it is (all). q: a slot, a clip or a recommendation. null: not known.
     _seen(x, q) {
-      const p = q.place, w = p && p.P && x.stems ? this._wave(x.stems, x.part) : null; if (!w) return null;
-      return { w, at: (b) => { const m = p.len ? p.first + (((b - p.first) % p.len) + p.len) % p.len : b; return p.edge + (m - p.move) * p.f * 4 * p.P - p.ms / 1000; } };
+      const p = q.place; if (!p || !x.stems) return null;
+      const bars = !p.P && this.view.beats && this.view.beats[x.set ? x.set.name : x.name]; if (!p.P && !(bars && bars.length > 1)) return null;      // followed: when each of its bars begins
+      const w = this._wave(x.stems, x.part), all = this._wave(x.stems, 'all'); if (!w && !all) return null;
+      const time = p.P ? (g) => p.edge + g * 4 * p.P : (g) => { const n = bars.length - 1, i = clamp(Math.floor(g), 0, n - 1); return bars[i] + (g - i) * (bars[i + 1] - bars[i]); };
+      return { w, all, at: (b) => { const m = p.len ? p.first + (((b - p.first) % p.len) + p.len) % p.len : b; return time((m - p.move) * p.f) - p.ms / 1000; } };
     }
     // t0..t1 (s) of it on a canvas; clip waves are read at 30 values a second, too (150 x 3 / 15).  at(x): the second that is shown at x (0..1)
-    _draw(cv, w, colour, at) {
-      const g = cv.getContext('2d'); g.clearRect(0, 0, cv.width, cv.height); if (w) this._strip(g, cv.width, 0, cv.height, w, colour, at);
+    _draw(cv, w, colour, at, under) {
+      const g = cv.getContext('2d'); g.clearRect(0, 0, cv.width, cv.height); if (w || under) this._strip(g, cv.width, 0, cv.height, w, colour, at, under);
     }
-    _strip(g, W, y, H, w, colour, at) {
-      g.fillStyle = colour; const k = H * 0.94 / w.top;
-      for (let x = 0; x < W; x++) { const a = at(x / W), b = at((x + 1) / W); if (a === null) continue; let v = 0; for (let i = Math.max(0, Math.floor(a * 30)), e = b === null || b < a ? i + 1 : Math.max(i + 1, Math.ceil(b * 30)); i < e && i < w.a.length; i++) if (w.a[i] > v) v = w.a[i]; v = Math.max(v * k, 0); if (v > 0.4) g.fillRect(x, y + (H - v) / 2, 1, v); }
+    // under: drawn faintly where nothing is known of w.
+    _strip(g, W, y, H, w, colour, at, under) {
+      const top = (l, a, b) => { let v = 0; for (let i = a; i < b && i < l.a.length; i++) if (l.a[i] > v) v = l.a[i]; return v; }, bar = (x, v, l) => { const s = v * H * 0.94 / l.top; if (s > 0.4) g.fillRect(x, y + (H - s) / 2, 1, s); };
+      for (let x = 0; x < W; x++) {
+        const a = at(x / W), b = at((x + 1) / W); if (a === null) continue; const i = Math.max(0, Math.floor(a * 30)), e = b === null || b < a ? i + 1 : Math.max(i + 1, Math.ceil(b * 30)), v = w ? top(w, i, e) : 0;
+        if (v) { g.fillStyle = colour; bar(x, v, w); } else if (under) { g.fillStyle = 'rgba(255,255,255,.2)'; bar(x, top(under, i, e), under); }
+      }
     }
     _time(bar) { const b = this.view.beat, a = b.at; if (a) { const n = a.length - 1, i = clamp(Math.floor(bar), 0, n - 1); return bar < 0 ? a[0] + bar * 4 * b.P : bar >= n ? a[n] + (bar - n) * 4 * b.P : a[i] + (bar - i) * (a[i + 1] - a[i]); } return b.edge + bar * 4 * b.P; }
     _low() { return Math.min(0, Math.ceil(this._barAt(0) - 0.02)); }      // the first whole bar of the song's file
@@ -194,6 +218,7 @@
               r.classList.add('full'); r.dataset.id = x.id; const name = this._titleOf(s, x), go = button('ss-go', '▶', () => this.send({ press: { stem: s, id: x.id } })); go.dataset.name = `${name} on ${this.page.title(s)}`;
               b.append(h('span', '', this._titleOf(s, x, true))); const say = x.error || x.say || (x.busy ? 'Getting it ready' : ''); if (say) b.append(h('small', x.error ? 'bad' : '', say)); b.title = [name, say, x.why].filter(Boolean).join('\n'); r.append(go, b);
               if (x.kind !== 'song') { const m = button('m', '⋯', () => this._pop(m, s, x.id), `${name}: ${x.kind === 'clip' ? 'line it up' : 'settings'}, volume, take it out`); r.append(m); r._src = this._srcOf(x); r._from = { stem: s, id: x.id }; }
+              if (x.kind === 'clip') b.addEventListener('click', () => { this.focus[s] = x.id; this._soon(); });      // shown in the beat view
             } else if (pick) {
               if (t.pick) { const q = this._pickSlot(s, pick); q.dataset.s = s; q.dataset.i = i; box.append(q); pick = null; continue; }
               r.classList.add('none'); this._noneIn(r, b, pick); pick = null;
@@ -265,8 +290,87 @@
       g.font = `${Math.round(10 * k)}px system-ui, sans-serif`; g.textBaseline = 'top'; for (let b = Math.ceil(from * 4) / 4; b < from + WIDE; b += 0.25) { const one = Number.isInteger(b); g.fillStyle = one ? 'rgba(255,255,255,.4)' : 'rgba(255,255,255,.13)'; g.fillRect(Math.round(X(b)), one ? 0 : top, Math.max(1, Math.round(k)), H); if (one && b >= this._low() && b < v.beat.bars) { g.fillStyle = '#a0a0a6'; g.fillText(barName(b), Math.round(X(b)) + 4 * k, 1); } }
       for (const [x, c] of [[this._wave(v.wave, 'all'), '#4a4a53'], [song, '#c8c8ce']]) if (x) this._strip(g, W, top, mid - top - 2, x, c, (z) => { const t = this._time(at(z)); return t < 0 ? null : t; });
       const d = this._seen(L.x, q), o = d ? null : q.wave ? q : this.last.get(L.id), w = d ? d.w : o && this._wave(o.wave), c = this.page.colour(L.s); g.fillStyle = 'rgba(255,255,255,.16)'; g.fillRect(0, mid, W, 1);
-      if (w) this._strip(g, W, mid + 2, H - mid - 3, w, c, (z) => { const b = at(z) - L.drag; return d ? d.at(b) : this._time(o.first + (((b - o.first) % (o.len || 16)) + (o.len || 16)) % (o.len || 16)); });
+      if (w || (d && d.all)) this._strip(g, W, mid + 2, H - mid - 3, w, c, (z) => { const b = at(z) - L.drag; return d ? d.at(b) : this._time(o.first + (((b - o.first) % (o.len || 16)) + (o.len || 16)) % (o.len || 16)); }, d && d.all);
       if (bar >= from && bar <= from + WIDE) { g.fillStyle = '#fff'; g.fillRect(Math.round(X(bar)) - 1, 0, Math.max(2, Math.round(1.5 * k)), H); }
+    }
+
+    /* ---- the beat view: the song and every stem that plays another one, in time with it, a line at the moment that is heard ---- */
+
+    _beatView() { const e = this.beatEl = h('div', 'ss-beat'); e.setAttribute('role', 'group'); e.setAttribute('aria-label', 'Waveforms in time with the song'); this.page.panel.append(e); }
+    // Which: what a stem plays or gets next, or what was just dropped on it or clicked.
+    _beatList(v) {
+      const out = [];
+      for (const s of v.order) { const t = v.stems[s], by = (id) => id && t.slots.find((x) => x && x.id === id && x.kind === 'clip'), x = by(this.focus[s]) || by(t.cur) || by(t.next); if (x) out.push([s, x.id]); }
+      return out;
+    }
+    _paintBeat() {
+      const v = this.view; if (!v || this.mode !== 'session') return;
+      const list = v.song && v.beat && v.length ? this._beatList(v) : [], say = !v.song ? 'Play a song: what you drop on a stem is shown here in time with it.' : !v.beat ? v.why || 'Looking at this song…' : 'Drop a song on a stem: its waveform shows here, in time with the song. Drag it to move it. Click a slot to see it here.';
+      const sig = JSON.stringify([list, list.length ? '' : say]);
+      if (sig !== this.sig.beat) {
+        this.sig.beat = sig; const had = this.rows; this.rows = new Map(); this.beatEl.textContent = '';
+        if (!list.length) this.beatEl.append(h('p', '', say)); else for (const [s, id] of [['', ''], ...list]) { const key = s + ' ' + id, r = had.get(key) || this._beatRow(s, id); this.rows.set(key, r); this.beatEl.append(r.el); }
+      }
+      for (const r of this.rows.values()) this._beatText(r);
+      this.beatDirty = true; this._beatRun();
+    }
+    _beatRow(s, id) {
+      const el = h('div', 'ss-br'), bl = h('div', 'ss-bl'), n = h('div', 'n'), bw = h('div', 'ss-bw'), r = { s, id, el, bw, cv: h('canvas'), now: h('i'), drag: 0, from: null, w: 0, dx: null };
+      el.dataset.s = s || 'song';
+      r.name = h('b', '', s ? this.page.title(s) : 'Song'); r.title = h('span'); n.append(r.name, r.title); bl.append(n); bw.append(r.cv, r.now); el.append(bl, bw);
+      if (!s) return r;
+      el.style.setProperty('--c', this.page.colour(s)); r.info = h('small'); const bt = h('div', 'bt'), fix = (o) => this.send({ fix: Object.assign({ stem: s, id }, o) }), b = (t, say, f) => { const q = button('ss-b', t, f, say); bt.append(q); return q; };
+      r.go = b('▶', 'Start it', () => this.send({ press: { stem: s, id } }));
+      r.move = [b('«', 'A bar earlier', () => fix({ beats: -4 })), b('‹', 'A beat earlier', () => fix({ beats: -1 })), b('›', 'A beat later', () => fix({ beats: 1 })), b('»', 'A bar later', () => fix({ beats: 4 }))];
+      const more = b('⋯', 'More: fine, key, tempo, volume, take it out', () => this._pop(more, s, id)); bl.append(r.info, bt);
+      // Taken along by beats, with Shift by a few milliseconds.
+      let d = null; r.cv.tabIndex = 0; r.cv.setAttribute('role', 'slider'); r.cv.setAttribute('aria-label', `Where ${this.page.title(s)} lies: arrow keys move it by a beat, with Shift by 10 milliseconds`);
+      const ms = (k) => { r.ownMs = clamp((Date.now() - (r.pressed || 0) < 900 ? r.ownMs : (r.place && r.place.ms) || 0) + k, -200, 200); r.pressed = Date.now(); fix({ ms: r.ownMs }); };
+      r.cv.addEventListener('pointerdown', (e) => { if (e.button || !r.place) return; r.cv.setPointerCapture(e.pointerId); d = { id: e.pointerId, x: e.clientX, fine: e.shiftKey }; });
+      r.cv.addEventListener('pointermove', (e) => { if (!d || d.id !== e.pointerId) return; r.drag = (e.clientX - d.x) / r.bw.clientWidth * 8 * (d.fine ? 0.1 : 1); r.held = true; r.dirty = true; });
+      for (const t of ['pointerup', 'pointercancel']) r.cv.addEventListener(t, (e) => {
+        if (!d || d.id !== e.pointerId) return; const fine = d.fine; d = null; r.held = false; const beats = Math.round(r.drag * 4), by = this.view.beat ? Math.round(r.drag * 4 * this.view.beat.P * 200) * 5 : 0; r.drag = 0; r.dirty = true; if (t !== 'pointerup' || !r.place) return;
+        if (fine) { if (by) ms(by); } else if (beats) { r.drag = beats / 4; r.was = r.place.move; clearTimeout(r.wait); r.wait = setTimeout(() => { r.drag = 0; r.was = undefined; r.dirty = true; }, 1500); fix({ beats }); }      // drawn there until the view says so
+      });
+      r.cv.addEventListener('keydown', (e) => { const k = { ArrowLeft: -1, ArrowRight: 1 }[e.key]; if (!k || !r.place) return; e.preventDefault(); e.stopPropagation(); if (e.shiftKey) ms(10 * k); else fix({ beats: k }); });
+      return r;
+    }
+    _beatText(r) {
+      const v = this.view; if (!r.s) { set(r.title, v.song ? short(v.song.title) : ''); return; }
+      const t = v.stems[r.s], x = t && t.slots.find((q) => q && q.id === r.id); if (!x) return; r.x = x;
+      const p = v.beat ? this._lineAt({ s: r.s, id: r.id, x }).q.place : null; r.place = p; if (r.was !== undefined && p && p.move !== r.was) { r.drag = 0; r.was = undefined; clearTimeout(r.wait); }
+      const on = t.cur === r.id, f = x.fix || {}, n = f.by || 0, sign = (q) => (q > 0 ? '+' : '−') + Math.abs(q), title = this._titleOf(r.s, x, true); set(r.title, title); r.title.title = x.title;
+      const tempo = !p ? '' : p.P ? `${Math.round(60 / p.P)} → ${Math.round(60 * p.f / v.beat.P)} BPM` : 'matched bar by bar';
+      const say = x.error || (x.busy ? (on ? 'getting it ready, what plays goes on' : 'getting it ready') : '') || x.say || (!p ? 'press ▶ and it is lined up' : [tempo, n ? `${sign(n)} beat${Math.abs(n) === 1 ? '' : 's'}` : '', p.ms ? `${sign(p.ms)} ms` : '', f.tune !== undefined && p.tune ? `key ${sign(p.tune)}` : '', on ? '' : t.next === r.id ? 'next' : 'not playing'].filter(Boolean).join(' · '));
+      set(r.info, say); r.info.title = [say, x.why].filter(Boolean).join('\n'); cls(r.info, 'bad', !!x.error);
+      cls(r.go, 'on', on); cls(r.go, 'next', t.next === r.id); this._goText(r.go, on, `${title} on ${this.page.title(r.s)}`); for (const b of r.move) if (b.disabled !== !p) b.disabled = !p; cls(r.el, 'moves', !!p);
+      r.cv.setAttribute('aria-valuetext', say);
+    }
+    _beatRun() {
+      if (this.beating) return; this.beating = true; const step = () => { if (this.mode !== 'session' || !this.beatEl.offsetParent) { this.beating = false; return; } requestAnimationFrame(step); if (!document.hidden) this._beatStep(); }; requestAnimationFrame(step);
+    }
+    // Eight bars, the moment that is heard a quarter of the way in: drawn twice as wide and slid along, until it has to be drawn anew.
+    _beatStep() {
+      const v = this.view; if (!v || !v.beat || !this.rows.size) return; const n = this.page.now(), mine = v.song && v.song.name === n.name, bar = mine ? this._barAt(n.position - (v.piece ? v.offset : 0)) : 0, left = bar - 2, dirty = this.beatDirty; this.beatDirty = false;
+      for (const r of this.rows.values()) {
+        const W = r.bw.clientWidth, H = r.bw.clientHeight; if (!W || !H) continue; const flat = !!r.s && !r.place;
+        if (dirty || r.dirty || r.w !== W || r.flat !== flat || (!flat && !(left - r.from >= 0 && left - r.from <= 8))) { r.w = W; r.flat = flat; r.dirty = false; r.from = Math.floor(left) - 1; this._beatDraw(r, W, H); r.dx = null; }
+        const dx = flat ? 0 : -Math.round((left - r.from) * W / 8 * 2) / 2; if (dx !== r.dx) { r.dx = dx; r.cv.style.transform = `translateX(${dx}px)`; } if (r.now.hidden !== flat) r.now.hidden = flat;
+      }
+    }
+    _beatDraw(r, W, H) {
+      const v = this.view, k = Math.min(2, window.devicePixelRatio || 1), wide = r.flat ? W : 2 * W, cw = Math.round(wide * k), ch = Math.round(H * k), cv = r.cv; if (cv.width !== cw) cv.width = cw; if (cv.height !== ch) cv.height = ch; cv.style.width = wide + 'px'; const g = cv.getContext('2d'); g.clearRect(0, 0, cw, ch);
+      const x = r.x, c = r.s ? this.page.colour(r.s) : '#c8c8ce';
+      if (r.flat) {      // not lined up yet: all of the stem, along its own song
+        const w = x && x.stems ? this._wave(x.stems, x.part) : null, all = x && x.stems ? this._wave(x.stems, 'all') : null, secs = Math.max(w ? w.a.length : 0, all ? all.a.length : 0) / 30; if (secs) this._strip(g, cw, 2, ch - 4, w, c, (z) => z * secs, all); return;
+      }
+      const from = r.from, X = (b) => (b - from) / 16 * cw, at = (z) => from + z * 16, bars = v.beat.bars, low = this._low();
+      g.font = `${Math.round(10 * k)}px system-ui, sans-serif`; g.textBaseline = 'top';
+      for (let b = from; b < from + 16; b += 0.25) { const one = Number.isInteger(b); g.fillStyle = one ? 'rgba(255,255,255,.34)' : 'rgba(255,255,255,.1)'; g.fillRect(Math.round(X(b)), 0, Math.max(1, Math.round(k)), ch); if (one && !r.s && b >= low && b < bars) { g.fillStyle = '#a0a0a6'; g.fillText(barName(b), Math.round(X(b)) + 4 * k, 2 * k); } }
+      const song = (z) => { const t = this._time(at(z)); return t < 0 ? null : t; };
+      if (!r.s) { const drums = this._wave(v.wave, 'drums'); for (const [w, col] of [[this._wave(v.wave, 'all'), '#4a4a53'], [drums && drums.top > 20 ? drums : null, '#c8c8ce']]) if (w) this._strip(g, cw, 2, ch - 4, w, col, song); return; }
+      const q = x && r.place ? { place: r.place } : null, d = q ? this._seen(x, q) : null, o = d ? null : x && x.wave ? x : this.last.get(r.id), w = d ? d.w : o && this._wave(o.wave);
+      if (w || (d && d.all)) this._strip(g, cw, 3, ch - 6, w, c, (z) => { const b = at(z) - r.drag; return d ? d.at(b) : this._time(o.first + (((b - o.first) % (o.len || 16)) + (o.len || 16)) % (o.len || 16)); }, d && d.all);
     }
 
     /* ---- the arrangement ---- */
@@ -297,7 +401,7 @@
     _what(s, x) { const say = x.error || x.say || (x.busy ? 'Getting it ready' : ''); return say || (x.kind === 'clip' ? (x.part === 'all' ? 'all of another song' : `${this.page.title(x.part).toLowerCase()} of another song`) : { song: 'the song itself', live: 'live separated', inst: 'instrument', dev: 'sound input', link: 'online audio' }[x.kind] || ''); }
     _paintArr() {
       const v = this.view; if (!v || this.moving || (this.carry && this.carry.from === 'slot')) return; const box = this.arr, room = Math.max(320, box.clientWidth - headWide() - 2);
-      const sig = JSON.stringify([room, this.zoom, [...this.closed], v.song, v.beat, v.length, v.wave, v.order.map((s) => { const t = v.stems[s]; return [t.slots.map((x) => x && [x.id, x.title, x.part, x.wave]), t.clips, t.pick, this._none(t)]; })]);
+      const sig = JSON.stringify([room, this.zoom, [...this.closed], v.song, v.beat, v.length, v.wave, v.fresh, v.order.map((s) => { const t = v.stems[s]; return [t.slots.map((x) => x && [x.id, x.title, x.part, x.wave, x.place]), t.clips, t.pick, this._none(t), t.hand]; })]);
       if (sig !== this.sig.arr) {
         this.sig.arr = sig; this.wide = room * ZOOM[this.zoom]; this.goes = []; this.lanes = []; this.lives = []; this.spot.remove(); const all = document.createDocumentFragment();
         if (!v.beat || !v.length) { this.inner.textContent = ''; this.inner.append(h('div', 'ss-empty', !v.song ? 'Play a song from the Sources: its stems lie here along the time, and other sources can be dropped on them.' : v.state === 'ready' ? 'This song has no beat to go by, so nothing can be laid along it.' : v.why || 'Looking at this song: its beat, key and waveforms…')); this.head.remove(); return; }
@@ -316,19 +420,20 @@
     _group(s) {
       const v = this.view, t = v.stems[s], c = this.page.colour(s), title = this.page.title(s), own = !!t.slots[0] && t.slots[0].kind === 'song', put = t.slots.filter((x) => x && x.kind !== 'song'), none = t.seeks ? this._none(t) : '', more = put.length > 0 || !!t.pick || !!none, open = more && !this.closed.has(s);
       const g = h('div', 'ss-group'), shade = {}; put.forEach((x, i) => { shade[x.id] = lighter(c, SHADES[i % SHADES.length]); }); const row = (kind) => { const r = h('div', 'ss-row ' + kind), hd = h('div', 'ss-h'), l = this._lane(s); hd.dataset.head = s; r.append(hd, l); g.append(r); return [hd, l]; }; g.style.setProperty('--c', c);
-      const draw = (e, w, colour, at) => { const cv = h('canvas'); cv.width = Math.min(5000, Math.max(4, Math.round(parseFloat(e.style.width)))); cv.height = 52; if (w) this._draw(cv, w, colour, at); e.prepend(cv); };
+      const draw = (e, w, colour, at, under) => { const cv = h('canvas'); cv.width = Math.min(5000, Math.max(4, Math.round(parseFloat(e.style.width)))); cv.height = 52; if (w || under) this._draw(cv, w, colour, at, under); e.prepend(cv); };
       // The song's own stem is heard wherever no clip lies: there in colour, else grey.
       const w = own && this._wave(v.wave, s), parts = []; { let at = this._barAt(0); const end = this._barAt(v.length); for (const q of t.clips) { if (q.from > at) parts.push([at, q.from - at, true]); parts.push([Math.max(at, q.from), q.from + q.bars - Math.max(at, q.from), false]); at = Math.max(at, q.from + q.bars); } if (end > at) parts.push([at, end - at, true]); }
       const song = (l, rest) => { if (own) for (const [a, b, on] of parts) if ((on || rest) && b > 0) { const e = h('div', 'ss-clip song'), t0 = this._time(a), t1 = this._time(a + b); this._put(e, a, b); draw(e, w, on ? c : '#4c4c54', (q) => t0 + q * (t1 - t0)); l.append(e); } };
       const clip = (l, q, named) => {
         const x = t.slots.find((z) => z && z.id === q.src) || { title: '' }, name = this._titleOf(s, x), e = h('div', 'ss-clip' + (named ? ' named' : '')), seen = x.kind === 'clip' ? this._seen(x, q) : null, mine = q.wave ? q : null, o = mine || this.last.get(q.src), d = seen ? seen.w : o && this._wave(o.wave); const k = shade[q.src] || c; e.dataset.clip = q.id; e.dataset.s = s; e.style.setProperty('--k', k); this._put(e, q.from, q.bars);
-        draw(e, d, k, seen ? (z) => seen.at(q.from + z * q.bars) : (z) => { const b = z * q.bars, m = mine ? mine.first + (((q.from + b - mine.first) % mine.len) + mine.len) % mine.len : o.first + (b % (o.len || 16)); return this._time(m); });
+        draw(e, d, k, seen ? (z) => seen.at(q.from + z * q.bars) : (z) => { const b = z * q.bars, m = mine ? mine.first + (((q.from + b - mine.first) % mine.len) + mine.len) % mine.len : o.first + (b % (o.len || 16)); return this._time(m); }, seen && seen.all);
         if (named) e.append(h('div', 'cap', this._titleOf(s, x, true) + (q.error ? ' (' + q.error + ')' : q.busy ? ' (getting ready…)' : ''))); e.title = `${name}, bars ${barName(q.from)} to ${barName(q.from + q.bars - 1)}${q.error ? '\n' + q.error : ''}${x.kind === 'clip' ? '\nDouble-click: line it up' : ''}`; cls(e, 'thin', parseFloat(e.style.width) < 40); e.append(h('div', 'e l'), h('div', 'e r'), button('x', '×', () => this.send({ cut: { stem: s, id: q.id } }), 'Take it out of the arrangement')); l.append(e);
       };
       { const [hd, l] = row('ss-track'), tw = button('tw', open ? '▾' : '▸', () => { if (open) this.closed.add(s); else this.closed.delete(s); keep('closed', [...this.closed]); this._paintArr(); }, `${open ? 'Close' : 'Open'} ${title}: what can play there`), svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg'), ai = this._ai(s);
         tw.setAttribute('aria-expanded', String(open)); if (!more) tw.style.visibility = 'hidden'; svg.setAttribute('viewBox', '0 0 24 24'); svg.setAttribute('aria-hidden', 'true'); if (this.page.icon) svg.innerHTML = this.page.icon(s) || '';
         const hand = button('hand', '↩ Back', () => this.send({ back: s }), `${title} was started by hand. Back to arrangement: it plays what lies here again`), mute = button('mute', 'MUTE', () => this.page.setMuted(s, !this.page.muted(s)), 'Mute ' + title); hand.append(h('span', 'lg', ' to arrangement')); hd.append(tw, svg, h('span', 't', title), ai, mute, hand);
-        const by = h('div', 'ss-by'); song(l); for (const q of t.clips) clip(l, q, true); l.append(by); this.lanes.push({ s, l, hand, mute, ai, by }); this._liveLane(s, l, '', c); }
+        const by = h('div', 'ss-by'); song(l); for (const q of t.clips) clip(l, q, true); l.append(by);
+        const own2 = t.hand && t.slots.find((x) => x && x.id === t.hand && x.kind === 'clip'), seen = own2 && this._seen(own2, own2); if (seen) { const a = Math.ceil(this._barAt(0)), z = Math.floor(this._barAt(v.length)), e = h('div', 'ss-clip hand'); e.style.setProperty('--k', shade[own2.id] || c); this._put(e, a, z - a); draw(e, seen.w, shade[own2.id] || c, (q) => seen.at(a + q * (z - a)), seen.all); l.append(e); } this.lanes.push({ s, l, hand, mute, ai, by }); this._liveLane(s, l, '', c); }
       if (!open) return g;
       for (const x of put.length ? t.slots : []) {          // the song itself only beside something else: alone, it is what is above
         if (!x) continue; const [hd, l] = row('ss-sub'), r = h('div', 'ss-slot full'), b = h('div', 'b'), small = h('small'), go = button('ss-go', '▶', () => this.send({ press: { stem: s, id: x.id } })); go.dataset.name = `${x.title} on ${title}`; b.append(h('span', '', brief(x) || 'The song'), small); b.title = [x.title, x.error || x.why].filter(Boolean).join('\n'); const k = shade[x.id] || c; hd.style.setProperty('--k', k); l.style.setProperty('--k', k); r.append(go, b); hd.append(r); this.goes.push({ s, id: x.id, r, go, small }); this.lanes.push({ s, l });
@@ -339,7 +444,7 @@
         const [hd, l] = row('ss-sub ss-pickrow'), r = this._pickSlot(s, p, p.from); hd.append(r);
         // Each part of the song in which it goes well, with what would be heard there. One of them is clicked, dragged somewhere else, or all are taken with the + of the row.
         if (p.place) for (const [from, bars] of p.runs) {
-          const e = h('div', 'ss-clip fit'), seen = this._seen(p, p), add = () => this.send({ pick: { stem: s, how: 'add', bar: from } }); this._put(e, from, bars); draw(e, seen && seen.w, c, seen && ((z) => seen.at(from + z * bars))); e.append(h('i', '', '+')); cls(e, 'thin', parseFloat(e.style.width) < 40); e.tabIndex = 0; e.setAttribute('role', 'button'); e.setAttribute('aria-label', `Add ${p.title} at bars ${from + 1} to ${from + bars}`);
+          const e = h('div', 'ss-clip fit'), seen = this._seen(p, p), add = () => this.send({ pick: { stem: s, how: 'add', bar: from } }); this._put(e, from, bars); draw(e, seen && seen.w, c, seen && ((z) => seen.at(from + z * bars)), seen && seen.all); e.append(h('i', '', '+')); cls(e, 'thin', parseFloat(e.style.width) < 40); e.tabIndex = 0; e.setAttribute('role', 'button'); e.setAttribute('aria-label', `Add ${p.title} at bars ${from + 1} to ${from + bars}`);
           e.title = `${p.title}, bars ${from + 1} to ${from + bars}: ${p.why}\nClick: put it there. Drag: put it somewhere else`; e._src = Object.assign({}, r._src, { _pick: { stem: s, bar: from } }); e.addEventListener('click', add); e.addEventListener('keydown', (k) => { if (k.key === 'Enter' || k.key === ' ') { k.preventDefault(); add(); } }); l.append(e);
         } else if (p.from !== null) { const add = () => this.send({ pick: { stem: s, how: 'add', bar: p.from } }), e = h('div', 'ss-clip here'); this._put(e, p.from, p.bars); e.textContent = parseFloat(e.style.width) < 76 ? '+' : '+ Add here'; e.setAttribute('aria-label', `Add ${p.title} at bar ${p.from + 1}`); e.title = `${p.title} goes best at bar ${p.from + 1}: ${p.why}\nClick: put it there`; e.tabIndex = 0; e.setAttribute('role', 'button'); e._src = r._src; e.addEventListener('click', add); e.addEventListener('keydown', (k) => { if (k.key === 'Enter' || k.key === ' ') { k.preventDefault(); add(); } }); l.append(e); }
       } else if (none) { const [hd] = row('ss-sub ss-pickrow'), r = h('div', 'ss-slot none'), b = h('div', 'b'); b.append(h('span', '', none)); r.append(b); hd.append(r); }

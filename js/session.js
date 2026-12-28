@@ -28,24 +28,27 @@
 //   { save: name, set }  { replay: id }  { rename: id, name }  { remove: id }  { open: name }  { hint: name }
 //
 // Where a stem of another song lies is the `place` of its slot (as it was started by hand last) and of every clip: { move, tune, f, a, z, P, edge }, see
-// djmatch.js rank: the bar of this song its first one lies on, and what is needed to know which of its bars is heard where (saved before 2027: { move,
+// djmatch.js rank (no P, v 2: the beat of that song was followed): the bar of this song its first one lies on, and what is needed to know which of its bars is heard where (saved before 2027: { move,
 // tune, first, len }). It comes from the analysis: the bars it goes best with, or, started or put anywhere else, the best for there. What somebody
 // changed is the source's `fix`: { beats, ms, tune, speed }, by: how many beats in all.
+// `before`: whose slots and remixes were kept before one tempo was looked for through a whole song (djmash.js stale); they are counted anew when they are opened (recount).
 // Bars are counted from the first one of the song's beat, which is 0. Where that only begins later those before it are negative, down to the first whole one there is (_low).
 //
 // Somebody's own choice holds until back(); the other stems go on with the timeline. What was played by hand is remembered and
 // goes into a saved remix; with `record` on it is written on the timeline. Slots and timeline are kept for every song.
 //
 // `host`: songs() now() facts(name) tempo(name) look(id) raw(name) find(name) compare(id, names) hint(name) open(name) play(name)
-//         busy() lacks() set() playSet(x) read() write(x) changed()     as they always were (server.js, app.js)
+//         busy() lacks() set() playSet(x) read() write(x) changed()     as they always were (server.js, app.js). hint(name, stems): these may be started soon
 //   stems()                 [{ stem, input, part }] that are on the stage          layers     layers.js Layers
 //   voices                  how many clips can sound or stand ready at once        settle     ms from arm() until it can be heard
-//   render({ base, from, stems, move, beats, tune, speed, ms, after }, say)     async: { move, shift, change, loose, stems, parts, first, last, on, a, z, f, P, edge, sound, wave, quick } of
-//                           a split song. move, tune missing: what goes best from bar `after` on, and `beats` later. quick: only put at another place
+//   render({ base, from, stems, move, beats, tune, speed, ms, after, old }, say)     async: { move, shift, change, loose, stems, parts, first, last, on, a, z, f, P, edge, at, was, sound, wave, quick }
+//                           of a split song. move, tune missing: what goes best from bar `after` on, and `beats` later. quick: only put at another place. at: when each of its bars
+//                           begins, if its beat was followed. old: `move` may be from before its beat was known better; was: so it was, and is another now
 //   live(the same, say, begun)     async: of a song that is not split, made while it plays; faint: hardly anything of that was found in it. begun(stop) is called with a way to end it
 //   own()                   optional: { busy, say, error, news } of the song that plays itself, if that is not split: whether its stems are still to come, and why; news:
 //                           another number: more is known of how loud its stems are. null: there is no "Live sep" here
-//   stemsOf(name)           by what name its page knows how loud the stems of that song are along it (sessionui.js stemWaves), or null
+//   stemsOf(name)           by what name its page knows how loud the stems of that song are along it (sessionui.js stemWaves), or null      fresh()   optional: { that name: another
+//                           number when more is known of them }: of a song that is not split, as far as it was separated
 //   arm(v, sound, stem, over)   voice v plays that along with the song on that stem, silently at first; null: nothing
 //   armedAt(v)              when it was given that, null: not yet (missing: at once)
 //   level(v, gain, ms)      drop(take)   its sound is not needed any more
@@ -53,7 +56,7 @@
 //   ext                     sources.js Sources: what is not a clip (live, inst, dev, link)
 (function () {
   'use strict';
-  const node = typeof module !== 'undefined' && module.exports, SC = node ? require('./djscout.js') : window.SSDJScout, M = node ? require('./djmix.js') : window.SSDJMix, T = node ? require('./djmatch.js') : window.SSDJMatch, { peaks, PEAK_RATE } = node ? require('./djmash.js') : window.SSDJMash;
+  const node = typeof module !== 'undefined' && module.exports, SC = node ? require('./djscout.js') : window.SSDJScout, M = node ? require('./djmix.js') : window.SSDJMix, T = node ? require('./djmatch.js') : window.SSDJMatch, { peaks, PEAK_RATE, barOf, barTime } = node ? require('./djmash.js') : window.SSDJMash;
   const MOST_MS = 200, MOST_TUNE = 6, SPEEDS = [0.5, 1, 2], TICK_MS = 20, LEAD_S = 0.02, IN_MS = 90, OUT_MS = 90, SOON_S = 12, ROWS = 4, MAX_SLOTS = 24, CLIP = 16, MAX_REMIXES = 200, MAX_SETS = 300, MOST = 40, ALL = M.STEMS.length;
   const KIT = ['kick', 'snare', 'toms', 'hihat', 'ride', 'crash'], SPLIT = ['vocals', 'drums', 'bass', 'other'], QUANTS = [0, 0.25, 1, 4, 8], FIXED = new Set(['song', 'none']);
   const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v)), KEYS = ['C', 'C#', 'D', 'Eb', 'E', 'F', 'F#', 'G', 'Ab', 'A', 'Bb', 'B'], cut = (s, n) => String(s || '').trim().slice(0, n);
@@ -87,7 +90,15 @@
   // The same, but for the times it comes round.
   const alike = (a, b) => !!a && a.tune === b.tune && a.speed === b.speed && a.ms === b.ms && (b.len ? (a.move - b.move) % b.len === 0 : a.move === b.move);
   const shifted = (p, bars) => Object.assign({}, p, { move: p.move + bars }, p.first === undefined ? {} : { first: p.first + bars });
-  const placeOf = ({ move, tune, f, a, z, P, edge }) => (Number.isFinite(move) ? plain({ move, tune, f, a, z, P, edge }) : null);
+  const placeOf = ({ move, tune, f, a, z, P, edge, v }) => (Number.isFinite(move) ? plain({ move, tune, f, a, z, P, edge, v }) : null);
+  // Slots and timeline of a song whose beat was found anew since then (was: as it had been). Everything stays at its moment, to the beat; only the bars are called otherwise.
+  function recount(tracks, was, { beat: B, n }) {
+    const to = (b) => barOf(B, barTime(was, b)), like = Math.abs(Math.log(B.P / was.P)) < Math.log(1.1), low = Math.min(0, Math.ceil(barOf(B, 0) - 0.02)), put = (o, b) => { if (!o.place) return; if (like) o.place = shifted(o.place, Math.round(4 * (to(b) - b)) / 4); else delete o.place; };
+    for (const t of Object.values(tracks)) {
+      for (const x of t.slots) if (x) put(x, barOf(was, barTime(B, n >> 1)));
+      let l = []; for (const c of t.clips) { put(c, c.from); const a = clamp(Math.round(to(c.from)), low, n - 1), z = clamp(Math.round(to(c.from + c.bars)), a + 1, n); l = [...carve(l, a, z - a), Object.assign(c, { from: a, bars: z - a })]; } t.clips = l.sort((p, q) => p.from - q.from);
+    }
+  }
   const partOf = (x) => (x.whole ? 'all' : x.part);
   const same = (a, b) => ['kind', 'name', 'part', 'source', 'inst', 'device', 'pair', 'url'].every((k) => a[k] === b[k]) && JSON.stringify(a.file) === JSON.stringify(b.file);
   const sameLive = (a, b) => a.source === b.source && (a.source !== 'file' || (a.file && b.file && a.file.name === b.file.name)) && (a.source !== 'device' || a.device === b.device);
@@ -97,6 +108,7 @@
     constructor(host) {
       this.host = host; const kept = host.read() || {};
       this.quant = QUANTS.includes(kept.quant) ? kept.quant : 1; this.record = false; this.remixes = Array.isArray(kept.remixes) ? kept.remixes : []; this.sets = kept.sets && typeof kept.sets === 'object' ? kept.sets : {}; this.ai = kept.ai && typeof kept.ai === 'object' ? kept.ai : {}; this.split = kept.split !== false;
+      this.before = new Set(Array.isArray(kept.before) ? kept.before : Object.keys(this.sets)); if (!kept.before) for (const r of this.remixes) if (r.kind !== 'set') r.before = true; this.anew = false; this.beats = new Map();
       this.tracks = {}; this.ids = new Map(); this.takes = []; this.voices = new Array(host.voices || 8).fill(null); this.jobs = []; this.working = false; this.took = 6;
       this.song = null; this.info = null; this.wave = null; this.state = 'idle'; this.why = ''; this.note = ''; this.run = 0; this.lib = 0; this.deep = {}; this.known = new Set(); this.compared = 0; this.ranks = {}; this.seek = false; this.old = []; this.remix = null; this.replaying = null; this.asked = false;
       if (this.sets['']) this._put(plain(this.sets['']));
@@ -121,13 +133,13 @@
         beat: n ? { P: n.P, edge: n.edge, bars: this.info.n, at: n.at || null } : null, wave: this.wave, length: this.info ? this.info.frames / this.info.rate : 0, key: this.info ? keyName(this.info.key) : null, camelot: this.info ? T.camelot(this.info.key) : null,
         stems, order: this.host.stems().map((x) => x.stem), rows: this._rows(), quant: this.quant, record: this.record, over: Object.values(this.tracks).some((t) => t.hand !== null), canUndo: this.old.length > 0,
         remixes: this.remixes.map(({ id, name, kind, at, song, what }) => ({ id, name, kind, at, song: song && song.title, what })), remix: this.remix, replaying: this.replaying && this.replaying.id, canSave: !!s && !s.piece && Object.values(this.tracks).some((t) => t.clips.length || t.log.length || t.slots.some(Boolean)), set: !!(this.host.set && this.host.set()), lib: this.lib,
-        sep: this._sep(),
+        sep: this._sep(), fresh: this.host.fresh ? this.host.fresh() : {}, beats: Object.fromEntries(Object.values(this.tracks).flatMap((t) => t.slots).filter((x) => x && this.beats.has(x.name)).map((x) => [x.name, this.beats.get(x.name)])),
       };
     }
     _waveOf(k) { return { wave: (k && k.wave) || null, first: k ? k.first : 0, len: k ? k.len : 0 }; }
     // Where it lies, for the screen: which moment of its own song is heard at which bar.
     _lie(of, src) { const o = lies(of.place, src.fix, null); return o && { move: o.move, f: o.f, tune: o.tune, ms: o.ms, first: o.first, len: o.len, P: of.place.P, edge: of.place.edge, mine: !!of.place.mine }; }
-    _stemsOf(name) { if (!this.host.stemsOf || this._raw(name)) return null; let id = this.ids.get(name); if (!id && (id = this.host.stemsOf(name))) this.ids.set(name, id); return id || null; }
+    _stemsOf(name) { if (!this.host.stemsOf) return null; let id = this.ids.get(name); if (!id && (id = this.host.stemsOf(name))) this.ids.set(name, id); return id || null; }
     _rows() { let n = ROWS; for (const { stem, input } of this.host.stems()) n = Math.max(n, this._t(stem).slots.length + (input ? 1 : 2)); return Math.min(n, MAX_SLOTS); }
     // For the playlist: every song with its tempo and key, and how well it goes with the one that plays (0..1, or null).
     async library() {
@@ -384,11 +396,11 @@
       this.song = { name: n.song, id: n.id || n.song, title: n.song.replace(/\.wav$/i, ''), offset: n.offset || 0, piece: !!n.id && n.id !== n.song, mix: !!n.mix };
       const r = this.replaying && this.replaying.ready && this.replaying.song === n.song ? this.replaying : null, set = r ? r.tracks : !this.song.piece && !this.song.mix ? this.sets[n.song] : null; this.replaying = null;
       if (set) for (const s in set) { const t = this._t(s), on = t.slots.filter(Boolean), x = plain(set[s]); t.slots = (x.slots || []).slice(0, MAX_SLOTS); t.clips = x.clips || []; for (const o of on) { const i = t.slots.findIndex((q) => q && same(q, o)); if (i >= 0) { for (const c of t.clips) if (c.src === t.slots[i].id) c.src = o.id; if (x.hand === t.slots[i].id) x.hand = o.id; t.slots[i] = o; continue; } const e = t.slots.findIndex((q) => !q); if (e < 0) t.slots.push(o); else t.slots[e] = o; } if (r && x.hand && this._src(s, x.hand)) t.next = { id: x.hand }; }
-      this._wholes(false); if (r) { this.remix = r.id; this.takes = r.takes; for (const k of this.takes) { const t = this._t(k.stem); k.of = [...t.clips, ...t.slots].find((c) => c && c.id === k.of.id) || k.of; k.src = t.slots.find((o) => o && o.id === k.src.id) || k.src; } }
+      this._wholes(false); this.anew = !r && this.before.has(n.song); if (r) { this.remix = r.id; this.takes = r.takes; for (const k of this.takes) { const t = this._t(k.stem); k.of = [...t.clips, ...t.slots].find((c) => c && c.id === k.of.id) || k.of; k.src = t.slots.find((o) => o && o.id === k.src.id) || k.src; } }
     }
     // Kept for the next time this song is opened.
     _store() {
-      clearTimeout(this._later); this._later = null; const s = this.song || { name: '' }; if (s.piece || s.mix) return; const x = this._shot(), had = this.sets[s.name]; if (JSON.stringify(had || {}) === JSON.stringify(x)) return;
+      clearTimeout(this._later); this._later = null; const s = this.song || { name: '' }; if (s.piece || s.mix) return; if (!this.anew) this.before.delete(s.name); const x = this._shot(), had = this.sets[s.name]; if (JSON.stringify(had || {}) === JSON.stringify(x)) return;
       delete this.sets[s.name]; if (Object.keys(x).length) this.sets[s.name] = x; const all = Object.keys(this.sets); for (const k of all.slice(0, Math.max(0, all.length - MAX_SETS))) delete this.sets[k]; this._keep();
     }
     async _begin() {
@@ -398,6 +410,7 @@
         const all = await this.host.songs(), s = all.find((x) => x.name === name); if (!still()) return; if (s) this.song.title = s.title;
         if (this.host.busy() && !this._wanted()) return say('wait', `The PC is busy with splitting or preparing a mix. ${this._kinds().length ? 'Recommendations come' : 'The timeline comes'} when that is done.`);
         const x = await this.host.look(this.song.id); if (!still()) return; this.info = x.info; this.wave = x.wave; this.lib++;
+        if (this.anew) { this.anew = false; if (x.info.was && x.info.beat) { recount(this.tracks, x.info.was, x.info); this.old = []; } this.before.delete(name); this._store(); this._keep(); }
         say('ready', x.info.facts.steady ? '' : 'This song has no steady beat, so nothing is recommended. Any source can be dropped: its beat follows this song as well as possible.');
         await this._rankAll();      // roughly at once; bar by bar follows (_tick)
       } catch (e) { if (still()) { this.state = 'no'; this.why = 'Could not look at this song: ' + wrong(e); this.host.changed(); } }
@@ -418,8 +431,8 @@
     // The sound for this bar, if it is there; if not, it is asked for.
     _need(stem, of, src, bar, first) {
       const { at, k } = this._take4(stem, of, src, Math.floor(bar)); if (k) { if (first && k.state === 'wait') this._first(k); return k.state === 'ready' ? k : null; }
-      if (of._error || (this._raw(src.name) && this._fixed && this._fixed.id === src.id && Date.now() - this._fixed.at < 700)) return null;      // what is separated live is only begun anew once nobody goes on lining it up
-      const t = this._new(stem, of, src, at, Math.ceil(bar - 0.02));
+      if (of._error || (this._raw(src.name) && this._fixed && this._fixed.id === src.id && Date.now() - this._fixed.at < 500)) return null;      // what is separated live is only begun anew once nobody goes on lining it up
+      const t = this._new(stem, of, src, at, this._raw(src.name) ? Math.floor(bar + 0.02) : Math.ceil(bar - 0.02));      // that is heard as soon as there is enough of it
       this.takes.push(t); if (t.raw) this._make(t); else { this.jobs.push(t); if (first) this._first(t); this._work(); } this.host.changed(); return null;
     }
     _new(stem, of, src, at, after) { return { id: newId(), stem, of, src, part: partOf(src), at, ask: at ? at.key : null, fix: Object.assign({}, src.fix), state: 'wait', voice: null, raw: this._raw(src.name), after }; }
@@ -428,23 +441,26 @@
     _first(t) { const i = this.jobs.indexOf(t); if (i > 0) { this.jobs.splice(i, 1); this.jobs.unshift(t); } }
     async _work() { if (this.working) return; this.working = true; try { for (let t; (t = this.jobs.shift());) if (this.takes.includes(t)) await this._make(t); } finally { this.working = false; } }
     async _make(t, base = this.song.id) {
-      const { of, src, fix } = t, at = Date.now(), there = () => this.takes.includes(t) || (this.replaying && this.replaying.takes.includes(t)); t.state = 'work';
-      const say = (text) => { if (src._say !== text && there()) { src._say = text; this.host.changed(); } }, by = (fix.beats || 0) / 4;
+      const { of, src, fix } = t, at = Date.now(), old = !!t.at && !!of.place && of.place.P === undefined && !of.place.v, there = () => this.takes.includes(t) || (this.replaying && this.replaying.takes.includes(t)); t.state = 'work';
+      // While the source is heard there is nothing to say about what is made for later.
+      const say = (text) => { const k = this.tracks[t.stem]; if (text && k && k.cur.id === src.id && k.cur.take && k.cur.take !== t) return; if (src._say !== text && there()) { src._say = text; this.host.changed(); } }, by = (fix.beats || 0) / 4;
       try {
-        const o = { base, from: src.name, stems: t.part === 'all' ? M.STEMS.slice() : [t.part], move: t.at ? t.at.move : undefined, beats: t.at ? 0 : fix.beats || 0, tune: t.at ? t.at.tune : fix.tune, speed: fix.speed || 1, ms: fix.ms || 0, after: t.after };
+        const o = { base, from: src.name, stems: t.part === 'all' ? M.STEMS.slice() : [t.part], move: t.at ? t.at.move : undefined, beats: t.at ? 0 : fix.beats || 0, tune: t.at ? t.at.tune : fix.tune, speed: fix.speed || 1, ms: fix.ms || 0, after: t.after, old };
         const r = await (t.raw ? this.host.live(o, say, (stop) => { t.stop = stop; }) : this.host.render(o, say));
         if (!t.raw && !r.quick) this.took = clamp(this.took * 0.5 + (Date.now() - at) / 2000, 1.5, 30); Object.assign(t, { sound: r.sound, wave: r.wave });
-        if (!there()) return this.host.drop(t);
+        if (!there()) return this.host.drop(t); if (r.at) this.beats.set(src.name, r.at.map((x) => Math.round(x * 1000) / 1000));
         // Where this one lies; and its slot or clip, as far as that was not known.
-        const own = Object.assign({ move: r.move - by, tune: t.at && t.at.tune !== undefined ? t.at.tune : r.shift || 0 }, r.z ? placeOf({ move: r.move - by, f: r.f, a: r.a, z: r.z, P: r.P, edge: r.edge }) : { first: Math.floor(r.first) - by, len: Math.max(4, Math.ceil((r.last - Math.floor(r.first)) / 4) * 4) }), p = of.place;
-        if (!t.late) { if (!p || !(p.z || p.len)) of.place = Object.assign({}, own, p ? plain(p) : null); else if (p.tune === undefined) p.tune = own.tune; if (!src.place) this._at(src, of.place); }
+        const own = Object.assign({ move: r.move - by, tune: t.at && t.at.tune !== undefined ? t.at.tune : r.shift || 0 }, r.z ? placeOf({ move: r.move - by, f: r.f, a: r.a, z: r.z, P: r.P, edge: r.edge, v: r.at ? 2 : undefined }) : { first: Math.floor(r.first) - by, len: Math.max(4, Math.ceil((r.last - Math.floor(r.first)) / 4) * 4) }), p = of.place;
+        if (old && !t.late) {      // and what lay as it did before
+          const so = JSON.stringify(p), k = this.tracks[t.stem], now = Object.assign(shifted(own, p.move - (t.at.move - by)), p.mine ? { mine: true } : {}); for (const q of new Set([of, src, ...(k ? [...k.clips, ...k.log].filter((c) => c.src === src.id) : [])])) if (JSON.stringify(q.place) === so) q.place = Object.assign({}, now); clearTimeout(this._later); this._later = setTimeout(() => this._store(), 600);
+        } else if (!t.late) { if (!p || !(p.z || p.len)) of.place = Object.assign({}, own, p ? plain(p) : null); else if (p.tune === undefined) p.tune = own.tune; if (!src.place) this._at(src, of.place); }
         t.at = lies(own, fix, null); t.first = t.at.first; t.len = t.at.len; t.on = r.on || null; t.state = 'ready'; t.used = Date.now();
         if (!t.late) src._why = [...(r.faint ? [r.faint] : []), ...(r.loose ? ['no steady beat: followed as well as possible'] : []), ...(r.stems && t.part !== 'all' && !r.stems.includes(t.part) ? [`it has no ${t.part}: its ${r.stems.join(', ')}`] : []), tempoWord(r.change), ...tuneWord(r.shift), ...partWords(r.parts)].join(', '); src._error = of._error = '';
       } catch (e) { this.takes = this.takes.filter((x) => x !== t); if (e.message !== 'given up') { this._failed(src, cut(wrong(e), 200)); of._error = src._error; for (const x of Object.values(this.tracks)) if (x.next && x.next.id === src.id) x.next = null; } }
       src._say = ''; this.host.changed();
     }
     // So that it is there when it is started. A song that is not split is only looked at: it is made as it plays.
-    _warm(stem, src) { if (src.kind !== 'clip') return; if (this._raw(src.name)) { if (this.host.hint) this.host.hint(src.name); return; } if (this.state !== 'ready' || !this.info.beat) return; const b = !src.place && this._best(src); if (b) this._at(src, b.place); this._need(stem, src, src, this._reach()); }
+    _warm(stem, src) { if (src.kind !== 'clip') return; if (this._raw(src.name)) { if (this.host.hint) this.host.hint(src.name, src.whole ? undefined : [src.part]); return; } if (this.state !== 'ready' || !this.info.beat) return; const b = !src.place && this._best(src); if (b) this._at(src, b.place); this._need(stem, src, src, this._reach()); }
     _reach() { const n = this.host.now(); return this._bar(n.position) + (n.playing ? this.took / this._secs() + 0.5 : 0); }
     _level(k, gain, ms) { if (k.voice !== null) this.host.level(k.voice, gain, ms); k.level = gain; k.quietAt = gain ? 0 : Date.now() + ms; }
     // On a voice, silently; true once it can be heard.
@@ -498,7 +514,7 @@
             ok = false; if (bar !== null) {
               const from = !n.playing ? bar : w.from === undefined ? this._line(bar) : Math.max(this._line(bar), w.from);
               if (!w.fresh) { w.fresh = true; const c = t.cur.id === w.id && t.hand === null && t.clips.find((o) => o.src === w.id && bar >= o.from && bar < o.from + o.bars); if (c) this._at(x, c.place); else if (t.cur.id !== w.id) this._aim(stem, x, from); }
-              const k = this._need(stem, x, x, x.place ? from : this._reach(), true); if (k) { k.keep = true; k.used = Date.now(); if (n.playing && k.first > from) w.from = k.first; ok = this._arm(k) && (!n.playing || (from >= k.first && this._there(k, n.position + LEAD_S + (from - bar) * spb))); }
+              const k = this._need(stem, x, x, x.place || this._raw(x.name) ? from : this._reach(), true); if (k) { k.keep = true; k.used = Date.now(); if (n.playing && k.first > from) w.from = k.first; ok = this._arm(k) && (!n.playing || (from >= k.first && this._there(k, n.position + LEAD_S + (from - bar) * spb))); }
             }
             if (!n.playing && bar === null && !this.song) ok = false;
           } else if (!FIXED.has(x.id)) { const e = this.host.ext.state(stem, x); if (!w.told) { w.told = true; this.host.ext.prepare(stem, x); } if (e.error) { this._failed(x, e.error); t.next = null; return true; } ok = !!e.ready; }
@@ -556,7 +572,7 @@
 
     /* ---- remixes ---- */
 
-    _keep() { this.host.write({ quant: this.quant, ai: this.ai, split: this.split, remixes: this.remixes, sets: this.sets }); }
+    _keep() { this.host.write({ quant: this.quant, ai: this.ai, split: this.split, before: [...this.before], remixes: this.remixes, sets: this.sets }); }
     async _open(name) {
       const s = await this._find(name); if (!s) return; const note = `Opening ${s.title}. What plays goes on until it is there.`; this._say(note, 60000); this.host.changed();
       try { await this.host.open(name); if (this.note === note) this.note = ''; } catch (e) { this._say(`${s.title}: ${wrong(e)}`, 12000); }
@@ -589,12 +605,13 @@
       for (const s in tracks) for (const x of tracks[s].slots) if (x && x.kind === 'clip' && !(await this._find(x.name)) && !gone.includes(x.title)) gone.push(x.title); if (gone.length) return this._say(`Not in the library any more: ${gone.join(', ')}`, 15000);
       // Its first clips are made before it starts, so that none comes too late. What plays now goes on until then.
       const mine = this.replaying = { id, song: r.song.name, tracks, takes: [], ready: false }, still = () => this.replaying === mine; this.host.changed();
+      if (r.before) try { const { info } = await this.host.look(r.song.name); if (info.was && info.beat) recount(tracks, info.was, info); } catch (e) { /* it lies as it did */ } if (!still()) return;
       for (const s in tracks) if (/^input/.test(s) && this.host.show) this.host.show(s);
       for (const s in tracks) { const l = tracks[s]; for (const of of [...l.clips.filter((c) => c.from < 12), ...l.slots.filter((x) => x && x.id === l.hand)]) { const src = l.slots.find((x) => x && x.id === (of.src || of.id)); if (!src || src.kind !== 'clip' || this._raw(src.name)) continue; const at = lies(of.place, src.fix, of.from || 0); if (at && mine.takes.some((t) => t.src === src && t.at && t.at.key === at.key)) continue; const t = this._new(s, of, src, at, of.from || 0); mine.takes.push(t); await this._make(t, r.song.name); if (!still()) return; } }
       mine.takes = mine.takes.filter((t) => t.state === 'ready'); mine.ready = true; this._hold = Date.now() + 10000; this.host.play(r.song.name);
     }
   }
 
-  const api = { Session, peaks, PEAK_RATE, keyName, carve, sameLive, KIT, SPLIT };
+  const api = { Session, peaks, PEAK_RATE, keyName, carve, recount, sameLive, KIT, SPLIT };
   if (node) module.exports = api; else window.SSSession = api;
 })();

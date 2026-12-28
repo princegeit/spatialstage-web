@@ -3826,7 +3826,7 @@ let djFacts = pref('djFacts', {}), djLooking = false;
 const djFactsOf = (name) => { const s = songs.find((x) => x.name === name); return (s && djFacts[djId(s)]) || null; };
 async function djLook() {
   if (isPhone || djLooking || !engine.ctx || document.hidden && !engine.playing || deckWork || dj.adding || (dj.set && dj.set.phase === 'prepare') || loading || sep.on) return;
-  const s = songs.find((x) => !(djId(x) in djFacts));
+  const s = songs.find((x) => !(djId(x) in djFacts) || SSDJMash.stale(djFacts[djId(x)]));
   if (!s) return;
   djLooking = true;
   let f = null; try { f = await SSDJWeb.facts(s, djDecode); } catch (e) { /* cannot be read: not suggested */ }
@@ -3865,8 +3865,9 @@ const looks = (() => {
   return { get: (id) => on('readonly', (s) => s.get(key(id))), put: (id, v) => { const ids = pref('lookIds', []).filter((x) => x !== id).concat(id), old = ids.splice(0, Math.max(0, ids.length - MOST)); setPref('lookIds', ids); return on('readwrite', (s) => { for (const x of old) s.delete(key(x)); s.put(v, key(id)); }); } };
 })();
 function deckKnown(name, { info, wave, stems }) { info = deckKeep(deckInfo, name, info, 300); info.wave = name + '#' + ++deckIds; deckKeep(deckWaves, info.wave, wave, 12); deckKeep(deckStems, name, stems, 300); return info; }
-// What was found of it some other time.
-async function deckRecall(name) { const s = songs.find((x) => x.name === name), had = s && !deckInfo.has(name) && await looks.get(djId(s)); if (had && had.info && had.wave && had.stems && !deckInfo.has(name)) deckKnown(name, had); return deckInfo.get(name) || null; }
+// What was found of it some other time. If its beat was only followed then, it is looked at once more (djmash.js stale).
+const deckWas = new Map();
+async function deckRecall(name) { const s = songs.find((x) => x.name === name), had = s && !deckInfo.has(name) && await looks.get(djId(s)); if (had && had.info && SSDJMash.stale(had.info.facts)) { deckWas.set(name, had.info.beat); return deckInfo.get(name) || null; } if (had && had.info && had.wave && had.stems && !deckInfo.has(name)) deckKnown(name, had); return deckInfo.get(name) || null; }
 // A song's info; with stems: also those of it, as { rate, frames, st }.
 // A piece of the DJ's mix is no song of the list: it goes by a name of its own, and is what the player holds.
 const mixIds = new WeakMap(); let mixCount = 0;
@@ -3874,7 +3875,9 @@ const mixId = (song) => { if (!mixIds.has(song)) mixIds.set(song, 'mix piece ' +
 const isMix = () => !!engine.song && !songs.some((s) => s.name === engine.song.name);
 // Songs that are not split: those of a folder of this PC, and those of the list that still play as one sound.
 const plainSong = (name) => { const s = songs.find((x) => x.name === name); return s && canSplit(s) ? s : null; };
-const music = SSMusic.create({ fileOf: (name) => (plainSong(name) || {}).file || null, changed: () => { if (!sesWin) return; sesWin.musicChanged(); if (sepOpen && sep.source === 'file') sepPicker.load(); if (sepFile.state === 'error' && sepFile.file && music.find(sepFile.file.name)) sepFile.again(); }, sound: (k, run, at, x) => { const l = liveSounds.get(run); if (l) engine.addPart(l, at, x); } });
+const music = SSMusic.create({ fileOf: (name) => (plainSong(name) || {}).file || null, changed: () => { if (!sesWin) return; sesWin.musicChanged(); if (sepOpen && sep.source === 'file') sepPicker.load(); if (sepFile.state === 'error' && sepFile.file && music.find(sepFile.file.name)) sepFile.again(); }, sound: (k, run, at, x) => { const l = liveSounds.get(run); if (l) engine.addPart(l, at, x); }, heard: (name, w) => { deckKeep(rawHeard, name, w, 40); rawNews['raw|' + name] = (rawNews['raw|' + name] || 0) + 1; session.host.changed(); } });
+const rawHeard = new Map(), rawNews = {};      // of songs that are not split, as far as they were separated for a slot: how loud their stems are; and how often more became known
+
 const liveSounds = new Map();      // run -> a sound that is still being made
 async function deckLook(name, stems, strict) {
   while (deckLooks.has(name)) await deckLooks.get(name); let done; deckLooks.set(name, new Promise((r) => { done = r; }));
@@ -3890,9 +3893,9 @@ async function deckLookAt(name, stems, strict) {
   let st = src.st.map((s, i) => { if (!s || (info && !want[i])) return null; const own = (a) => (a.byteLength === a.buffer.byteLength ? a : a.slice()), L = own(s.L); let R = own(s.R); if (R.buffer === L.buffer) R = R.slice(); return [L, R]; });
   if (!info) {
     const r = await SSDJWeb.work({ op: 'look', keep: !!stems, src: { st, rate: src.rate, frames: src.frames } }, st.filter(Boolean).flat().map((a) => a.buffer));
-    if (!piece && !d.fallback) looks.put(djId(song), { info: r.info, wave: r.wave, stems: r.stems }); info = deckKnown(name, r); st = r.st;
+    if (deckWas.has(name)) { SSDJMash.renewed(r.info, deckWas.get(name)); deckWas.delete(name); } if (!piece && !d.fallback) looks.put(djId(song), { info: r.info, wave: r.wave, stems: r.stems }); info = deckKnown(name, r); st = r.st;
     if (stems) { stems = SSDJMash.audible(info.facts, stems, strict); want = SSDJMix.STEMS.map((s) => stems.includes(s)); }
-    if (!piece && !d.fallback && !djFacts[djId(song)]) { djFacts[djId(song)] = info.facts; setPref('djFacts', djFacts); }
+    if (!piece && !d.fallback && (!djFacts[djId(song)] || SSDJMash.stale(djFacts[djId(song)]))) { djFacts[djId(song)] = info.facts; setPref('djFacts', djFacts); }
   }
   return { info, stems, src: stems && { rate: src.rate, frames: src.frames, st: st.map((s, i) => (want[i] ? s : null)) } };
 }
@@ -3964,7 +3967,7 @@ async function deckLiveStart(k, base, o, on, begun) {
 const sepFile = new SSLayers.FileSource({
   now: liveNow,
   wanted: () => sep.on && !!sepRunning && sepRunning.source === 'file',
-  match: async (file, id, place, say) => { const { r, sound } = await deckLiveStart(2, id, { name: file.name, stems: SEP_STEMS, everywhere: true, move: place ? place.move : undefined, tune: place ? place.tune : undefined }, { say, wave: () => {} }); const B = (await deckLook(id)).info.beat; return { move: r.move, shift: r.shift, sound, there: (t) => { const b = SSDJMash.barOf(B, t); return b >= r.first && b < Math.min(r.last, r.cells.length); } }; },
+  match: async (file, id, place, say) => { const { r, sound } = await deckLiveStart(2, id, { name: file.name, stems: SEP_STEMS, everywhere: true, move: place ? place.move : undefined, tune: place ? place.tune : undefined }, { say }); const B = (await deckLook(id)).info.beat; return { move: r.move, shift: r.shift, sound, there: (t) => { const b = SSDJMash.barOf(B, t); return b >= r.first && b < Math.min(r.last, r.cells.length); } }; },
   arm: (sound, over) => { liveKeep(2, sound); if (engine.sep && !(over && engine.layers['@sep'] && engine.layers['@sep'].song !== engine.song)) engine.setLayer('@sep', sound); },
   alone: async (file) => {
     if (!file) return engine.sepAlone(null);
@@ -4001,16 +4004,17 @@ let sesSoon = 0, sesLib = '';
 // A stem of another song is made once, for any place in this one (djmash.js layer, whole), and the player is only told where it lies: which songs,
 // stems, key and tempo -> { sound, zero, sounds, ... }, the one used last at the end.
 const deckMade = new Map(), MADE_KEEP = 3;
-async function sessionRender({ base, from, stems, move, beats, tune, speed = 1, ms = 0, after }) {
-  const B = (await deckLook(base)).info, key = (t) => [B.wave, from, stems.join('+'), stems.join() === 'drums' ? 0 : t, speed].join('|'), known = Number.isFinite(move) && Number.isInteger(tune) ? key(tune) : null, wave = 'take#' + ++deckIds;
+async function sessionRender({ base, from, stems, move, beats, tune, speed = 1, ms = 0, after, old }) {
+  const B = (await deckLook(base)).info, { was, beat } = old && Number.isFinite(move) ? (await deckLook(from)).info : {}; if (was) move = SSDJMash.again(B.beat, was, beat, move, after, speed);
+  const key = (t) => [B.wave, from, stems.join('+'), stems.join() === 'drums' ? 0 : t, speed].join('|'), known = Number.isFinite(move) && Number.isInteger(tune) ? key(tune) : null, wave = 'take#' + ++deckIds;
   let x = known && deckMade.get(known), parts = null; const quick = !!x;
   if (x) { deckKeep(deckMade, known, x, MADE_KEEP); parts = SSDJMash.placed(B, (await deckLook(from)).info, x.stems, { move, tune, speed }).parts; } else {
     const g = await deckLook(from, stems), r = await SSDJWeb.work({ op: 'layer', src: g.src, info: g.info, base: B, stems: g.stems, move, beats, tune, speed, ms, from: after, soon: move === undefined }, g.src.st.filter(Boolean).flat().map((a) => a.buffer));
     const sound = engine.ctx.createBuffer(2, r.audio[0].length, B.rate); r.audio.forEach((a, c) => sound.copyToChannel(a, c)); move = r.move; parts = r.parts;
-    x = { sound, wave: r.wave, whole: r.whole, zero: r.zero, sounds: r.sounds, f: r.f, P: r.P, edge: r.edge, shift: r.shift, change: r.change, loose: r.loose, stems: g.stems }; if (x.whole) deckKeep(deckMade, key(x.shift), x, MADE_KEEP);
+    x = { sound, wave: r.wave, whole: r.whole, zero: r.zero, sounds: r.sounds, f: r.f, P: r.P, edge: r.edge, at: r.at, shift: r.shift, change: r.change, loose: r.loose, stems: g.stems }; if (x.whole) deckKeep(deckMade, key(x.shift), x, MADE_KEEP);
   }
   const by = x.whole ? SSDJMash.later(B.beat, x.zero, move, ms) : 0; deckKeep(deckWaves, wave, x.whole ? SSDJMash.waveAt(x.wave, by, B.frames / B.rate) : x.wave, 30);
-  return { ...SSDJMash.span(B.n, x.sounds, x.f * speed, move), move, shift: x.shift, change: x.change, loose: x.loose, stems: x.stems, parts, a: x.sounds.a, z: x.sounds.z, f: x.f, P: x.P, edge: x.edge, quick, wave, sound: x.whole ? { buffer: x.sound, shift: by } : x.sound };
+  return { ...SSDJMash.span(B.n, x.sounds, x.f * speed, move), move, shift: x.shift, change: x.change, loose: x.loose, stems: x.stems, parts, a: x.sounds.a, z: x.sounds.z, f: x.f, P: x.P, edge: x.edge, at: x.at, was: !!was, quick, wave, sound: x.whole ? { buffer: x.sound, shift: by } : x.sound };
 }
 session = new SSSession.Session({
   layers, ext: sources, voices: 8, settle: 60, spare: 2,
@@ -4021,7 +4025,7 @@ session = new SSSession.Session({
   look: (name) => deckBusy(async () => { let { info } = await deckLook(name); if (!deckWaves.has(info.wave)) { deckInfo.delete(name); ({ info } = await deckLook(name)); } return { info, wave: info.wave }; }),
   raw: (name) => music.has(name) || !!plainSong(name),
   find: async (name) => { const s = music.find(name); if (!s) { const p = plainSong(name); return p && { name, title: name }; } const there = songs.find((x) => !canSplit(x) && x.name.toLowerCase() === s.title.toLowerCase()); return there ? { name: there.name, title: there.name } : s; },
-  hint: (name) => music.live('hint', name),
+  hint: (name, stems) => music.live('hint', name, stems),
   open: async (name) => {
     const s = music.find(name); if (!s) throw new Error('it is not in the music folder any more');
     const at = () => songs.findIndex((x) => x.name.toLowerCase() === s.title.toLowerCase()); if (at() < 0) await addFiles([await music.file(name)]);
@@ -4030,12 +4034,12 @@ session = new SSSession.Session({
   // Only what was looked at so far: a song has to be read whole for this. What is recommended is, one after the other (deckAhead).
   compare: async (base, names, stems) => { const b = (await deckLook(base)).info, guests = []; for (const name of names) { const info = await deckRecall(name); if (info) guests.push({ name, info }); } return SSDJWeb.work({ op: 'rank', stems, base: b, guests }, []); },
   render: (o) => deckBusy(() => sessionRender(o)),
-  live: async ({ base, from, stems, move, beats, tune, speed, ms, after }, say, begun) => {
-    const id = ++deckIds, k = 'take' + id, wave = 'take#' + id, { r, sound } = await deckLiveStart(k, base, { name: from, stems, move, beats, tune, speed, ms, after, everywhere: true }, { say, wave: (w) => deckKeep(deckWaves, wave, w, 30) }, begun);
-    liveKeep(k, sound); return { move: r.move, shift: r.shift, change: r.change, loose: r.loose, stems: r.stems, faint: r.faint, first: r.first, last: r.last, on: r.on, a: r.a, z: r.z, f: r.f, P: r.P, edge: r.edge, wave, sound };
+  live: async ({ base, from, stems, move, beats, tune, speed, ms, after, old }, say, begun) => {
+    const k = 'take' + ++deckIds, { r, sound } = await deckLiveStart(k, base, { name: from, stems, move, beats, tune, speed, ms, after, old, everywhere: true }, { say }, begun);
+    liveKeep(k, sound); return { move: r.move, shift: r.shift, change: r.change, loose: r.loose, stems: r.stems, faint: r.faint, first: r.first, last: r.last, on: r.on, a: r.a, z: r.z, f: r.f, P: r.P, edge: r.edge, at: r.at, was: r.was, sound };
   },
   own: () => (isPhone ? null : Object.assign(ownSay(), { news: ownNews })),
-  stemsOf: (name) => (deckStems.has(name) ? 'stems|' + name : null),
+  stemsOf: (name) => (music.has(name) || plainSong(name) ? 'raw|' + name : deckStems.has(name) ? 'stems|' + name : null), fresh: () => rawNews,
   arm: (v, sound, stem, over) => { if (canPlace(sound, over, 'v' + v)) engine.setLayer('v' + v, sound, undefined, stem); },
   level: (v, gain, ms) => engine.setLayerGain('v' + v, gain, ms),
   drop: (take) => { deckWaves.delete(take.wave); if (take.sound && take.sound.k) liveKeep(take.sound.k, null); },
@@ -4059,6 +4063,7 @@ sesWin = SSSessionUI.create({
   muted: (s) => mutedStems.has(s), setMuted: (s, on) => setMuted(s, on, true), add: addStemBtn, level: (s) => engine.levelOf(s), icon: (s) => ICONS[s],
   library: () => session.library(), wave: async (id) => { const w = deckWaves.get(id); if (!w) throw new Error('gone'); return w; },
   stemWaves: async (id) => {
+    if (String(id).startsWith('raw|')) { const w = rawHeard.get(id.slice(4)); if (!w) throw new Error('not yet'); return Object.assign({}, w); }
     if (String(id).startsWith('stems|')) { const w = deckStems.get(id.slice(6)); if (!w) throw new Error('gone'); return w; }
     const song = engine.song; if (!song) throw new Error('no song'); const o = song.own && song.own.on && [...owns.values()].find((x) => x.own === song.own), mine = (w) => (o && w.other ? ownWave(o, w.other) : w); if (stemWavesOf.has(song)) return mine(stemWavesOf.get(song)); const out = {};
     for (const s in song.buffers) { const b = song.buffers[s], step = b.sampleRate / SSSession.PEAK_RATE, zero = Math.round((song.base || 0) * SSSession.PEAK_RATE), w = out[s] = new Uint8Array(Math.ceil(b.length / step) + zero + 1); SSSession.peaks(w.subarray(zero), 0, b.getChannelData(0), b.getChannelData(b.numberOfChannels > 1 ? 1 : 0), b.length, step); await new Promise((r) => setTimeout(r, 0)); }

@@ -90,10 +90,93 @@
     return { P, t0: a + found.t, edge: a + found.t + edge * P, v: found.v };
   }
 
+  // One tempo through the whole song: { P, t0, edge, end } or null. The two ends were measured apart; if the beat
+  // counted from one arrives at the other, the length between them gives the tempo far more exactly.
+  const STEADY_S = 0.03;
+  function steady(m) {
+    const a = m.bIn, b = m.bOut;
+    if (!a) return null; if (m.fixed) return { P: a.P, edge: a.edge, end: b.edge };
+    const whole = Math.abs(60 / a.P - Math.round(60 / a.P)) < 1e-6;
+    if (!b) return whole ? { P: a.P, edge: a.edge, end: m.dur } : null;
+    const beats = (b.edge - a.edge) / a.P, n = Math.round(beats), off = Math.abs(beats - n) * a.P;
+    if (n < 32 || Math.abs(a.P / b.P - 1) > 5e-4) return null;
+    if (off > (whole ? STEADY_S : 0.2 * a.P)) return null;
+    return { P: (b.edge - a.edge) / n, edge: a.edge, end: b.edge };
+  }
+
+  /* ---- where the ends do not say it: one tempo for all of the song ---- */
+
+  // Every kick once, at its middle (attacks() has every millisecond in which one rises): [seconds], [strength, none more than a usual one].
+  function kicksOf(x) {
+    const T = [], G = [];
+    for (let i = 0; i < x.at.length;) {
+      const a = i; let w = 0, s = 0, m = 0; do { w += x.by[i]; s += x.by[i] * x.at[i]; m = Math.max(m, x.by[i]); i++; } while (i < x.at.length && x.at[i] - x.at[i - 1] <= 3 && x.at[i] - x.at[a] < 25);
+      const z = s / w / 1000, k = T.length - 1; if (k < 0 || z - T[k] >= 0.06) { T.push(z); G.push(m); } else if (m > 2 * G[k]) { T[k] = z; G[k] = m; }
+    }
+    const usual = Float64Array.from(G).sort()[G.length >> 1]; return { t: Float64Array.from(T), g: Float64Array.from(G, (v) => Math.min(1, v / usual)) };
+  }
+  // How much of the kicks a..b lies within `near` s of one place in every P s, and which place that is. mid, reach: only places as near to that one.
+  const bins = new Float64Array(600);
+  function spot({ t, g }, a, b, P, near, mid, reach) {
+    const N = Math.round(P * 500), k = Math.max(1, Math.round(near * 500)); bins.fill(0, 0, N); let sum = 0; for (let i = a; i < b; i++) { const f = t[i] / P; bins[Math.min(N - 1, Math.floor((f - Math.floor(f)) * N))] += g[i]; sum += g[i]; }
+    let v = 0, top = 0, at = 0; for (let j = -k; j <= k; j++) v += bins[(j + N) % N]; for (let i = 0; i < N; i++) { if (v > top && (reach === undefined || Math.abs(((i + 0.5) / N * P - mid) / P - Math.round(((i + 0.5) / N * P - mid) / P)) * P <= reach)) { top = v; at = i; } v += bins[(i + k + 1) % N] - bins[(i - k + N) % N]; } return { v: sum ? top / sum : 0, at: (at + 0.5) / N * P };
+  }
+  // A line through those of the kicks a..b that lie within `near` of one of the places at + n * P: { P, at }, or null.
+  function line({ t, g }, a, b, P, at, near) {
+    let w = 0, sx = 0, sy = 0, xx = 0, xy = 0; for (let i = a; i < b; i++) { const k = Math.round((t[i] - at) / P); if (Math.abs(t[i] - at - k * P) < near) { w += g[i]; sx += g[i] * k; sy += g[i] * t[i]; xx += g[i] * k * k; xy += g[i] * k * t[i]; } }
+    const D = w * xx - sx * sx; return D > 1e-9 ? { P: (w * xy - sx * sy) / D, at: (sy * xx - sx * xy) / D } : null;
+  }
+  // What is made on a computer keeps its tempo from the first bar to the last, whatever is left out in between; so it shows over all of its kicks at once, wherever they
+  // begin and end, and to a thousandth of a beat a minute. { P, t0 }: a beat is P seconds, there is one at t0. null: it has no such tempo.
+  function whole(x, dur) {
+    const K = kicksOf(x), { t, g } = K, n = t.length; if (n < 48) return null;
+    const first = (s) => { let a = 0, b = n; while (a < b) { const m = (a + b) >> 1; if (t[m] < s) a = m + 1; else b = m; } return a; }, fold = (a, b, P, near) => spot(K, a, b, P, near);
+    // How clear a tempo is: its kicks lie on the beats, and what else there is on the sixteenths, or on triplets.
+    const clear = (a, b, P) => fold(a, b, P, 0.012).v + 0.4 * Math.max(fold(a, b, P / 4, 0.008).v, 0.9 * fold(a, b, P / 3, 0.008).v), tempi = (l) => { const c = []; for (let P = 60 / 180; P <= 60 / 90; P *= 1.0004) { let s = 0; for (const [a, b] of l) s += clear(a, b, P); c.push([s, P]); } return c.sort((p, q) => q[0] - p[0]); };
+    // The tempo most parts of 24 s agree on, wherever the beat lies in each of them.
+    let parts = []; for (let s = 0; s < dur; s += 12) { const a = first(s), b = first(s + 24); if (b - a >= 16) parts.push([a, b]); } if (parts.length < 2) return null; if (parts.length > 16) { const k = parts.length / 16; parts = Array.from({ length: 16 }, (_, i) => parts[Math.floor(i * k)]); }
+    const tops = []; for (const c of tempi(parts)) { if (!tops.some((q) => Math.abs(q[1] / c[1] - 1) < 0.003)) tops.push(c); if (tops.length === 3) break; }
+    // Exactly: over all of it at once, and then a line through all that lie on its sixteenths (or triplets), as a part may begin on any of them.
+    let P = 0, best = 0; const fine = 1 + 0.004 / dur; for (const [, p] of tops) for (let q = p * 0.9986; q <= p * 1.0014; q *= fine) { const v = clear(0, n, q); if (v > best) { best = v; P = q; } }
+    let at = fold(0, n, P, 0.01).at; const by = 0.9 * fold(0, n, P / 3, 0.008).v > fold(0, n, P / 4, 0.008).v ? 3 : 4;
+    for (let r = 0; r < 4; r++) { const l = line(K, 0, n, P / by, at, r < 2 ? 0.014 : 0.008); if (!l) return null; P = by * l.P; at = l.at; }
+    // Part by part: how much of it lies there. By chance that is a quarter. Another tempo in some of them, just as clear: then it is not one for all.
+    let all = 0, on = 0, good = 0, other = 0; const bpm = 60 / P, round = Math.abs(bpm * 2 - Math.round(bpm * 2)) / 2 < 2.5e-5 * bpm;
+    for (let s = 0; s < dur; s += 16) {
+      const a = first(s), b = first(s + 16); if (b - a < 8) continue; let sum = 0, hit = 0; for (let i = a; i < b; i++) { const f = (t[i] - at) / P * by; sum += g[i]; if (Math.abs(f - Math.round(f)) * P / by < 0.012) hit += g[i]; }
+      all += sum; on += hit; if (hit > 0.45 * sum) good += sum; else if (b - a >= 16) { const [v, q] = tempi([[a, b]])[0]; if (v > clear(a, b, P) + 0.4 && Math.abs(q / P - 1) > 1e-3) other += sum; }
+    }
+    if (!all || other > 0.1 * all || !(good > (round ? 0.4 : 0.7) * all && on > (round ? 0.4 : 0.5) * all)) return null; return { P, t0: at - Math.floor(at / P) * P };
+  }
+  // Which of its beats begin a bar, and between which of these the kick is there. Where a stretch of kicks begins a bar does, most often: most of them say which beat
+  // that is, beside where the sound changes, and where the kick is strongest.
+  function bars(src, x, { P, t0 }, dur) {
+    const n = Math.floor((dur - t0) / P) + 1, hit = new Float32Array(n); for (let i = 0; i < x.at.length; i++) { const f = (x.at[i] / 1000 - t0) / P, k = Math.round(f); if (k >= 0 && k < n && Math.abs(f - k) * P < 0.015) hit[k] = Math.max(hit[k], x.by[i]); }
+    const has = hit.filter((v) => v > 0).sort(), need = (has[Math.floor(has.length * 0.6)] || 0) * 0.4, on = (k) => k >= 0 && k < n && hit[k] > need, runs = [], says = [0, 0, 0, 0];
+    for (let k = 0; k < n; k++) { if (!on(k)) continue; let c = 0; for (let j = 0; j < 16; j++) c += on(k + j) ? 1 : 0; if (c < 12) continue; let e = k; for (let j = k, miss = 0; j < n && miss < 4; j++) if (on(j)) { e = j; miss = 0; } else miss++; runs.push([k, e + 1]); k = e + 1; }
+    const add = (v, k) => { const s = v.reduce((a, b) => a + b, 0); if (s) v.forEach((q, i) => { says[i] += k * q / s; }); }, a = [0, 0, 0, 0], b = [0, 0, 0, 0], c = [0, 0, 0, 0];
+    for (const [s, e] of runs) { const w = Math.min(64, e - s); a[s % 4] += 2 * w; a[e % 4] += w; } hit.forEach((v, k) => { b[k % 4] += v; }); changes(src, P, t0, n).forEach((v, k) => { c[k % 4] += v; }); add(a, 1); add(b, 0.5); add(c, 0.7);
+    // The bar line next to a beat.
+    const one = says.indexOf(Math.max(...says)), line = (k) => k + ((((one - k) % 4) + 5) % 4) - 1; let s = 0, e = n - 1; if (runs.length) { s = line(runs[0][0]); e = line(runs[runs.length - 1][1]); } else { while (s < n - 16 && hit.subarray(s, s + 16).filter((v) => v > need).length < 4) s++; while (e > s + 16 && hit.subarray(e - 16, e).filter((v) => v > need).length < 4) e--; s = line(s); e = line(e); }
+    if (t0 + s * P < 0) s += 4; while (t0 + e * P > dur) e -= 4; return [t0 + s * P, t0 + Math.max(s + 4, e) * P];
+  }
+  // How much all of the sound changes at every beat, where it changes most among its neighbours: the loudness of three bands, four beats before beside four after.
+  function changes(src, P, t0, n) {
+    const { rate, frames } = src, N = 1 << 15, E = [0, 1, 2].map(() => new Float64Array(n + 1)), x = new Float32Array(N), mix = new Float32Array(N), k1 = 1 - Math.exp(-2 * Math.PI * 150 / rate), k2 = 1 - Math.exp(-2 * Math.PI * 2500 / rate), from = (t0 - 0.02) * rate, per = P * rate; let a = 0, b = 0;
+    for (let at = 0; at < frames; at += N) {
+      const m = Math.min(N, frames - at); mix.fill(0); for (let ch = src.one ? 2 : 0; ch < (src.one ? 3 : 12); ch++) { src.read(ch, at, m, x); for (let i = 0; i < m; i++) mix[i] += x[i]; }
+      for (let i = 0; i < m;) { const k = Math.floor((at + i - from) / per), end = Math.min(m, Math.max(i + 1, Math.ceil(from + (k + 1) * per) - at)); let lo = 0, mi = 0, hi = 0; for (; i < end; i++) { a += k1 * (mix[i] - a); b += k2 * (mix[i] - b); const d = b - a, h = mix[i] - b; lo += a * a; mi += d * d; hi += h * h; } if (k >= 0 && k <= n) { E[0][k] += lo; E[1][k] += mi; E[2][k] += hi; } }
+    }
+    const v = new Float32Array(n), W = 4; for (const e of E) { let m = 0; for (const q of e) m += q; const eps = m / n * 1e-3 + 1e-12; for (let k = W; k + W <= n; k++) { let d = 0; for (let j = 0; j < W; j++) d += Math.log((e[k + j] + eps) / (e[k - 1 - j] + eps)); v[k] += Math.abs(d) / W; } }
+    return v.map((q, k) => { for (let j = Math.max(0, k - 3); j <= Math.min(n - 1, k + 3); j++) if (v[j] > q) return 0; return q * q; });
+  }
+
   // seg: { n (frames out), s (source seconds at its start), r0, r1 (source seconds per second, start and end) }
+  // fixed: the beat goes through the whole song from bIn to bOut, exactly. src.ends: only its two ends are there to be read.
   function measure(src, meta) {
     const bIn = grid(src, meta.bpm, false), bOut = grid(src, bIn ? 60 / bIn.P : meta.bpm, true), dur = src.frames / src.rate;
-    return { dur, rate: src.rate, bIn, bOut, drumsOut: bOut ? Math.min(bOut.edge, dur - 0.05) : clamp(meta.drumsOut || dur, 1, dur - 0.05) };
+    const m = { dur, rate: src.rate, bIn, bOut, drumsOut: bOut ? Math.min(bOut.edge, dur - 0.05) : clamp(meta.drumsOut || dur, 1, dur - 0.05) }; if (src.ends || steady(m) || dur < 40) return m;
+    const x = attacks(src, 0, dur), w = whole(x, dur); if (!w) return m; const [a, b] = bars(src, x, w, dur), end = (edge) => ({ P: w.P, t0: w.t0, edge, v: 1 }); return Object.assign(m, { bIn: end(a), bOut: end(b), drumsOut: Math.min(b, dur - 0.05), fixed: true });
   }
 
   function exit(m, part, { seconds = 0, rate = 44100 } = {}) {
@@ -222,7 +305,7 @@
     }
   }
 
-  const api = { STEMS, LOOK_S, MAX_SHIFT, measure, plan, exit, render, gains, grid, attacks };
+  const api = { STEMS, LOOK_S, MAX_SHIFT, measure, steady, whole, kicksOf, spot, line, plan, exit, render, gains, grid, attacks };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else if (typeof window !== 'undefined') window.SSDJMix = api;
   else self.SSDJMix = api;                                     // in the worker djmash.js
