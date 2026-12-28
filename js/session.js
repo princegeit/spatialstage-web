@@ -31,6 +31,7 @@
 // djmatch.js rank: the bar of this song its first one lies on, and what is needed to know which of its bars is heard where (saved before 2027: { move,
 // tune, first, len }). It comes from the analysis: the bars it goes best with, or, started or put anywhere else, the best for there. What somebody
 // changed is the source's `fix`: { beats, ms, tune, speed }, by: how many beats in all.
+// Bars are counted from the first one of the song's beat, which is 0. Where that only begins later those before it are negative, down to the first whole one there is (_low).
 //
 // Somebody's own choice holds until back(); the other stems go on with the timeline. What was played by hand is remembered and
 // goes into a saved remix; with `record` on it is written on the timeline. Slots and timeline are kept for every song.
@@ -60,6 +61,8 @@
   const partWords = (p) => (p ? [...(p.notes === null || p.notes === undefined ? [] : [p.notes >= 0.6 ? 'the notes go together well' : p.notes >= 0.35 ? 'the notes go together' : 'the notes may rub']), ...(p.chords !== null && p.chords >= 0.5 ? ['the chords change alike'] : []), ...(p.form >= 0.5 ? ['new parts start together'] : [])] : []);
   const keyName = (k) => (k && k.confidence >= 0.1 ? KEYS[k.root] + (k.minor ? 'm' : '') : null);
   let count = 0; const newId = () => Date.now().toString(36) + (++count).toString(36) + Math.floor(Math.random() * 1296).toString(36);
+  // What went wrong, in words: where a file is gone there is only a code for it.
+  const wrong = (e) => { const m = String((e && e.message) || e); return /\bENOENT\b/.test(m) ? 'its file is not there any more' : m; };
   const plain = (x) => JSON.parse(JSON.stringify(x, (k, v) => (k[0] === '_' ? undefined : v)));
   const track = () => ({ slots: [], clips: [], hand: null, next: null, cur: { id: 'song' }, turn: 0, log: [] });
 
@@ -226,14 +229,16 @@
       if (on.kind === 'link' || on.kind === 'dev') this.host.ext.prepare(stem, on);
     }
     _bars() { return this.info && this.info.beat ? this.info.n : 0; }
+    // The first whole bar there is: 0, or one before that where the beat only begins later. Those are counted backwards from there.
+    _low() { return Math.min(0, Math.ceil(this._bar(0) - 0.02)); }
     _at(o, place) { if (place) o.place = Object.assign({}, place); else delete o.place; return o; }
     // Where the analysis has it, and in which bars; or null if it was not compared bar by bar.
     _best(src) { const d = src && this.deep[src.name], x = d && d[src.part], place = x && x.runs && x.runs.length ? placeOf(x) : null; return place && { place, runs: x.runs }; }
     // That, if the bar is one of those (and so many after it).
     _placeAt(src, bar, more = 1) { const b = this._best(src); return b && b.runs.some(([from, n]) => bar >= from && bar + more <= from + n) ? b.place : null; }
-    _lay(stem, src, from, bars, place) { const t = this._t(stem), n = this._bars(); if (!n) return null; from = clamp(from, 0, Math.max(0, n - 1)); bars = clamp(bars, 1, n - from); const c = this._at({ id: newId(), src: src.id, from, bars }, place); t.clips = [...carve(t.clips, from, bars), c].sort((a, b) => a.from - b.from); return c; }
+    _lay(stem, src, from, bars, place) { const t = this._t(stem), n = this._bars(); if (!n) return null; from = clamp(from, this._low(), Math.max(0, n - 1)); bars = clamp(bars, 1, n - from); const c = this._at({ id: newId(), src: src.id, from, bars }, place); t.clips = [...carve(t.clips, from, bars), c].sort((a, b) => a.from - b.from); return c; }
     _clip(d) {
-      const t = this._t(d.stem), c = t.clips.find((x) => x.id === d.id), n = this._bars(); if (!c || !n || !Number.isFinite(d.from) || !Number.isFinite(d.bars)) return; const from = clamp(Math.round(d.from), 0, n - 1), bars = clamp(Math.round(d.bars), 1, n - from); if (from === c.from && bars === c.bars) return;
+      const t = this._t(d.stem), c = t.clips.find((x) => x.id === d.id), n = this._bars(); if (!c || !n || !Number.isFinite(d.from) || !Number.isFinite(d.bars)) return; const from = clamp(Math.round(d.from), this._low(), n - 1), bars = clamp(Math.round(d.bars), 1, n - from); if (from === c.from && bars === c.bars) return;
       this._mark(); const moved = from - c.from, whole = bars === c.bars, next = Object.assign({}, c, { from, bars }); if (whole && moved && c.place) next.place = shifted(c.place, moved);      // moved: the same music at the new place
       t.clips = [...carve(t.clips, from, bars, c), next].sort((a, b) => a.from - b.from);
     }
@@ -254,7 +259,7 @@
       } else if (d.ai !== true) return;
       if (!(this._fixed && this._fixed.id === x.id && Date.now() - this._fixed.at < 1500 && !d.ai)) this._mark(); this._fixed = { id: x.id, at: Date.now() };
       if (d.ai) { delete x.fix; for (const k of this.takes) if (k.src.id === x.id && k.state === 'work' && (k.at || Object.keys(k.fix).length)) k.late = true;      // still being made as somebody had set it: it no longer says where this lies
-        for (const o of all) this._at(o, this._placeAt(x, o === x ? Math.max(0, Math.floor(bar)) : o.from) || (o === x && t.cur.id !== x.id && (this._best(x) || {}).place)); }
+        for (const o of all) this._at(o, this._placeAt(x, o === x ? Math.floor(bar) : o.from) || (o === x && t.cur.id !== x.id && (this._best(x) || {}).place)); }
       else { for (const k of ['beats', 'ms', 'by']) if (!f[k]) delete f[k]; if (f.speed === 1) delete f.speed; if (f.tune !== undefined && x.place && all.every((o) => !o.place || o.place.tune === f.tune)) delete f.tune; if (Object.keys(f).length) x.fix = f; else delete x.fix; for (const o of all) if (o.place && bars) o.place = Object.assign(shifted(o.place, bars), { mine: true }); for (const [o, p] of places) o.place = p; }
       for (const o of all) o._error = ''; this._forget(x.id); clearTimeout(this._later); this._later = setTimeout(() => this._store(), 600); if (this._later.unref) this._later.unref();
     }
@@ -395,7 +400,7 @@
         const x = await this.host.look(this.song.id); if (!still()) return; this.info = x.info; this.wave = x.wave; this.lib++;
         say('ready', x.info.facts.steady ? '' : 'This song has no steady beat, so nothing is recommended. Any source can be dropped: its beat follows this song as well as possible.');
         await this._rankAll();      // roughly at once; bar by bar follows (_tick)
-      } catch (e) { if (still()) { this.state = 'no'; this.why = 'Could not look at this song: ' + (e.message || e); this.host.changed(); } }
+      } catch (e) { if (still()) { this.state = 'no'; this.why = 'Could not look at this song: ' + wrong(e); this.host.changed(); } }
     }
     _wanted() { return this.asked || Object.values(this.tracks).some((t) => t.next || t.clips.length); }
 
@@ -414,7 +419,7 @@
     _need(stem, of, src, bar, first) {
       const { at, k } = this._take4(stem, of, src, Math.floor(bar)); if (k) { if (first && k.state === 'wait') this._first(k); return k.state === 'ready' ? k : null; }
       if (of._error || (this._raw(src.name) && this._fixed && this._fixed.id === src.id && Date.now() - this._fixed.at < 700)) return null;      // what is separated live is only begun anew once nobody goes on lining it up
-      const t = this._new(stem, of, src, at, Math.max(0, Math.ceil(bar - 0.02)));
+      const t = this._new(stem, of, src, at, Math.ceil(bar - 0.02));
       this.takes.push(t); if (t.raw) this._make(t); else { this.jobs.push(t); if (first) this._first(t); this._work(); } this.host.changed(); return null;
     }
     _new(stem, of, src, at, after) { return { id: newId(), stem, of, src, part: partOf(src), at, ask: at ? at.key : null, fix: Object.assign({}, src.fix), state: 'wait', voice: null, raw: this._raw(src.name), after }; }
@@ -435,12 +440,12 @@
         if (!t.late) { if (!p || !(p.z || p.len)) of.place = Object.assign({}, own, p ? plain(p) : null); else if (p.tune === undefined) p.tune = own.tune; if (!src.place) this._at(src, of.place); }
         t.at = lies(own, fix, null); t.first = t.at.first; t.len = t.at.len; t.on = r.on || null; t.state = 'ready'; t.used = Date.now();
         if (!t.late) src._why = [...(r.faint ? [r.faint] : []), ...(r.loose ? ['no steady beat: followed as well as possible'] : []), ...(r.stems && t.part !== 'all' && !r.stems.includes(t.part) ? [`it has no ${t.part}: its ${r.stems.join(', ')}`] : []), tempoWord(r.change), ...tuneWord(r.shift), ...partWords(r.parts)].join(', '); src._error = of._error = '';
-      } catch (e) { this.takes = this.takes.filter((x) => x !== t); if (e.message !== 'given up') { this._failed(src, cut(e.message || e, 200)); of._error = src._error; for (const x of Object.values(this.tracks)) if (x.next && x.next.id === src.id) x.next = null; } }
+      } catch (e) { this.takes = this.takes.filter((x) => x !== t); if (e.message !== 'given up') { this._failed(src, cut(wrong(e), 200)); of._error = src._error; for (const x of Object.values(this.tracks)) if (x.next && x.next.id === src.id) x.next = null; } }
       src._say = ''; this.host.changed();
     }
     // So that it is there when it is started. A song that is not split is only looked at: it is made as it plays.
     _warm(stem, src) { if (src.kind !== 'clip') return; if (this._raw(src.name)) { if (this.host.hint) this.host.hint(src.name); return; } if (this.state !== 'ready' || !this.info.beat) return; const b = !src.place && this._best(src); if (b) this._at(src, b.place); this._need(stem, src, src, this._reach()); }
-    _reach() { const n = this.host.now(); return Math.max(0, this._bar(n.position)) + (n.playing ? this.took / this._secs() + 0.5 : 0); }
+    _reach() { const n = this.host.now(); return this._bar(n.position) + (n.playing ? this.took / this._secs() + 0.5 : 0); }
     _level(k, gain, ms) { if (k.voice !== null) this.host.level(k.voice, gain, ms); k.level = gain; k.quietAt = gain ? 0 : Date.now() + ms; }
     // On a voice, silently; true once it can be heard.
     _arm(k) {
@@ -478,7 +483,7 @@
     // Started by hand: it lies where the analysis has it, if the bars that come are some of those, or where somebody put it, or as it did before. If nothing of it
     // is heard there for a while, another place is looked for, where it begins at once.
     _aim(stem, x, from) {
-      const b = Math.max(0, Math.floor(from + 1e-6)), { k } = x.place ? this._take4(stem, x, x, b) : {}, heard = !k || k.state !== 'ready' || !this._covers(k, from) ? null : !k.on || k.on.slice(b, b + 4).includes('1'), best = this._placeAt(x, b, 4);
+      const b = Math.floor(from + 1e-6), { k } = x.place ? this._take4(stem, x, x, b) : {}, heard = !k || k.state !== 'ready' || !this._covers(k, from) ? null : !k.on || k.on.slice(b - k.first, b - k.first + 4).includes('1'), best = this._placeAt(x, b, 4);
       if (x.place && x.place.mine && heard !== false) return; if (best) this._at(x, best); else if (!heard) this._at(x, null);
     }
     // The bar at which something started now comes in.
@@ -491,14 +496,14 @@
           let ok = true;
           if (x.kind === 'clip') {
             ok = false; if (bar !== null) {
-              const from = n.playing ? Math.max(this._line(bar), w.from || 0) : Math.max(0, bar);
+              const from = !n.playing ? bar : w.from === undefined ? this._line(bar) : Math.max(this._line(bar), w.from);
               if (!w.fresh) { w.fresh = true; const c = t.cur.id === w.id && t.hand === null && t.clips.find((o) => o.src === w.id && bar >= o.from && bar < o.from + o.bars); if (c) this._at(x, c.place); else if (t.cur.id !== w.id) this._aim(stem, x, from); }
               const k = this._need(stem, x, x, x.place ? from : this._reach(), true); if (k) { k.keep = true; k.used = Date.now(); if (n.playing && k.first > from) w.from = k.first; ok = this._arm(k) && (!n.playing || (from >= k.first && this._there(k, n.position + LEAD_S + (from - bar) * spb))); }
             }
             if (!n.playing && bar === null && !this.song) ok = false;
           } else if (!FIXED.has(x.id)) { const e = this.host.ext.state(stem, x); if (!w.told) { w.told = true; this.host.ext.prepare(stem, x); } if (e.error) { this._failed(x, e.error); t.next = null; return true; } ok = !!e.ready; }
           if (t.next && ok) {
-            if (w.at === undefined) { w.at = n.playing && bar !== null ? this._line(bar) : null; if (w.from) w.at = Math.max(w.at || 0, w.from); }
+            if (w.at === undefined) { w.at = n.playing && bar !== null ? this._line(bar) : null; if (w.from !== undefined) w.at = w.at === null ? w.from : Math.max(w.at, w.from); }
             if (w.at !== null && bar !== null && n.playing && (bar < w.at - 1e-6 && w.at - bar < Math.max(9, 2 * this.quant))) { /* not yet */ } else { t.hand = w.id; t.next = null; news = true; }
           } else if (t.next) w.at = undefined;
         }
@@ -511,7 +516,7 @@
       }
       const want = t.hand !== null ? t.hand : plan ? plan.src : rest, x = this._src(stem, want) || { id: rest, kind: rest }, of = t.hand !== null ? x : plan; let to = { id: x.id };
       if (x.kind === 'clip') {
-        let k = null; if (bar !== null && bar >= 0) {
+        let k = null; if (bar !== null) {      // before the first bar of the song they are counted backwards from there
           const end = plan && t.hand === null ? plan.from + plan.bars : this.info.n, left = (q) => (q.first + q.len - bar) * spb, here = (q) => !!q && this._covers(q, bar) && this._there(q, n.position + LEAD_S), round = (q) => this.takes.find((o) => o.state === 'ready' && o.stem === stem && o.src.id === x.id && o.first === q.first + q.len && alike(o.at, q.at));
           k = this._need(stem, of, x, bar, t.hand !== null); if (k && this._covers(k, bar)) { k.used = Date.now(); if (!this._arm(k) || !this._there(k, n.position + LEAD_S)) k = null; } else k = null;      // (it may begin in a moment only)
           // Lined up anew, or the next clip of it lies otherwise: what is heard of it goes on until that is there, if need be once round again; and a little longer if
@@ -541,7 +546,7 @@
     }
     // What was started by hand, bar by bar: for a saved remix; while recording also onto the timeline.
     _remember(stem, t, bar) {
-      const b = Math.floor(bar), part = bar - b; if (b < 0 || b >= this.info.n || part < 0.3 || part > 0.9 || t.logged === b) return false; t.logged = b; if (t.hand === null) { if (t.log.length) t.log = carve(t.log, b, 1); return false; }      // played through once more as the timeline has it: that counts
+      const b = Math.floor(bar), part = bar - b; if (b < this._low() || b >= this.info.n || part < 0.3 || part > 0.9 || t.logged === b) return false; t.logged = b; if (t.hand === null) { if (t.log.length) t.log = carve(t.log, b, 1); return false; }      // played through once more as the timeline has it: that counts
       const id = t.cur.wait ? this._rest(stem) : t.cur.id, x = this._src(stem, id), place = t.cur.take && x && x.place ? plain(x.place) : undefined, write = (l) => { l = carve(l, b, 1); const p = l.find((c) => c.src === id && c.from + c.bars === b && JSON.stringify(c.place) === JSON.stringify(place)); if (p) p.bars++; else l.push(Object.assign({ id: newId(), src: id, from: b, bars: 1 }, place ? { place } : {})); return l.sort((p, q) => p.from - q.from); };
       t.log = write(t.log); if (!this.record) return false; if (id === this._rest(stem)) t.clips = carve(t.clips, b, 1); else t.clips = write(t.clips); this.remix = null; clearTimeout(this._later); this._later = setTimeout(() => this._store(), 600); return true;
     }
@@ -554,7 +559,7 @@
     _keep() { this.host.write({ quant: this.quant, ai: this.ai, split: this.split, remixes: this.remixes, sets: this.sets }); }
     async _open(name) {
       const s = await this._find(name); if (!s) return; const note = `Opening ${s.title}. What plays goes on until it is there.`; this._say(note, 60000); this.host.changed();
-      try { await this.host.open(name); if (this.note === note) this.note = ''; } catch (e) { this._say(`${s.title}: ${e.message || e}`, 12000); }
+      try { await this.host.open(name); if (this.note === note) this.note = ''; } catch (e) { this._say(`${s.title}: ${wrong(e)}`, 12000); }
     }
     _save(name, set) {
       const id = newId(), at = Date.now();

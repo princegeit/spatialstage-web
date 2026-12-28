@@ -15,7 +15,7 @@
 //   place(base, guest, stems, { avoid, from, soon, at, by, speed })   -> { move, cells, tune, score, parts } (djmatch.js match): infos in; soon: from bar `from` on, as somebody
 //                     asked for it, rather than where it goes best; the bar of the base the guest's first bar goes
 //                     on, and the bars it is heard in ('0110..', one character a bar)
-//   span(bars, sounds, f, move)   -> { first, last, on }: from which bar of the base to which there is something of it, and where. bars: of the base;
+//   span(bars, sounds, f, move)   -> { first, last, on }: from which bar of the base to which there is something of it, and in which, from `first` on. bars: of the base;
 //                     sounds: djmatch.js; f: how many of the guest's bars one of the base's takes
 //   layer({ base, guest: { src, info }, stems, move, tune, speed, ms, whole })   -> { audio: [L, R], shift, change, loose, zero }: as long as the base.
 //                     Any two songs go together here, however far apart their tempi are (loose: a beat had to be followed). move: any fourth of a bar, ms later;
@@ -308,10 +308,10 @@
   // What goes where, and in which key: djmatch.js.
   const place = (base, guest, stems, o) => T.match(base, guest, stems, Object.assign({}, o, nearest(base.beat, guest.beat, o && o.speed)));
 
-  // The guest's first bar lies at `move`, which may be between two bars.
+  // The guest's first bar lies at `move`, which may be between two bars. on: whether something of it is there, bar by bar from `first` on.
   function span(bars, { a, z, on }, f, move) {
     const has = (b) => { const x = (b - move) * f; for (let i = Math.max(0, Math.floor(x + 1e-6)); i < x + f - 1e-6 && i < on.length; i++) if (on[i] === '1') return '1'; return '0'; };
-    return { first: Math.floor(move + a / f + 1e-6), last: Math.ceil(move + z / f - 1e-6), on: Array.from({ length: bars }, (_, b) => has(b)).join('') };
+    const first = Math.floor(move + a / f + 1e-6), last = Math.ceil(move + z / f - 1e-6); return { first, last, on: Array.from({ length: Math.max(0, Math.min(bars, last) - first) }, (_, b) => has(first + b)).join('') };
   }
   // By how many seconds what was made for any place (layer, whole) is later where its first bar lies at `move`.
   const later = (B, zero, move, ms = 0) => barTime(B, move) + ms / 1000 - zero;
@@ -341,7 +341,8 @@
   // beats: so much later than where it is found.
   function placed(base, info, stems, o) {
     const by = Number.isInteger(o.tune) ? o.tune : null, { speed } = o; if (Number.isFinite(o.move)) return Object.assign(place(base, info, stems, { at: Math.round(o.move), by, speed }), { move: o.move, cells: null });
-    const p = place(base, info, stems, { avoid: o.avoid, from: o.from, soon: o.soon, by, speed }); p.move += (o.beats || 0) / 4; return p;
+    const early = o.soon && o.from < 0 ? Math.ceil(o.from / 4) * 4 : 0;      // before the first bar of the song: as from that one on, only so much sooner
+    const p = place(base, info, stems, { avoid: o.avoid, from: o.from < 0 ? 0 : o.from, soon: o.soon, by, speed }); p.move += early + (o.beats || 0) / 4; if (early) p.cells = null; return p;
   }
   // What session.js wants to know of a guest: where it has something in these stems, and its beat.
   const known = (base, info, stems) => ({ sounds: T.sounds(info, stems), f: nearest(base.beat, info.beat).f, P: info.beat.at ? undefined : info.beat.P, edge: info.beat.at ? undefined : info.beat.edge });

@@ -3964,7 +3964,7 @@ async function deckLiveStart(k, base, o, on, begun) {
 const sepFile = new SSLayers.FileSource({
   now: liveNow,
   wanted: () => sep.on && !!sepRunning && sepRunning.source === 'file',
-  match: async (file, id, place, say) => { const { r, sound } = await deckLiveStart(2, id, { name: file.name, stems: SEP_STEMS, everywhere: true, move: place ? place.move : undefined, tune: place ? place.tune : undefined }, { say, wave: () => {} }); const B = (await deckLook(id)).info.beat; return { move: r.move, shift: r.shift, sound, there: (t) => r.cells[Math.floor(SSDJMash.barOf(B, t))] === '1' }; },
+  match: async (file, id, place, say) => { const { r, sound } = await deckLiveStart(2, id, { name: file.name, stems: SEP_STEMS, everywhere: true, move: place ? place.move : undefined, tune: place ? place.tune : undefined }, { say, wave: () => {} }); const B = (await deckLook(id)).info.beat; return { move: r.move, shift: r.shift, sound, there: (t) => { const b = SSDJMash.barOf(B, t); return b >= r.first && b < Math.min(r.last, r.cells.length); } }; },
   arm: (sound, over) => { liveKeep(2, sound); if (engine.sep && !(over && engine.layers['@sep'] && engine.layers['@sep'].song !== engine.song)) engine.setLayer('@sep', sound); },
   alone: async (file) => {
     if (!file) return engine.sepAlone(null);

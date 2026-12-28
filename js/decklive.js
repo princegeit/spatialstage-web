@@ -157,10 +157,12 @@
     arrange(stems, faint, f, spot) {
       const song = this.song; this.lanes = []; this.split = stems; this.jump = stems.length ? this.live.jump + this.live.all().filter((r) => r !== this && !r.ready).length / 2 : 0.5; const B = this.base.beat, G = this.G = f.beat, speed = this.speed || 1, { r, f: fold } = H.nearest(B, G, speed); this.fold = fold; this.late = (this.ms || 0) / 1000; const loose = !!(B.at || G.at), near = Math.abs(Math.log(r)) <= Math.log(1 + H.MAX_STRETCH);
       const { p } = this.here();
-      if (!Number.isFinite(this.move)) { this.from = Math.max(0, Math.ceil(H.barOf(B, p + (this.here().playing ? this.jump : 0)) - 0.02), Number.isInteger(this.after) ? this.after : 0); this.move = this.from - Math.round(Math.ceil(H.barOf(G, spot) - 0.1) / fold) + (this.beats || 0) / 4; }
+      if (!Number.isFinite(this.move)) { this.from = Math.max(Math.ceil(H.barOf(B, p + (this.here().playing ? this.jump : 0)) - 0.02), Number.isInteger(this.after) ? this.after : -Infinity); this.move = this.from - Math.round(Math.ceil(H.barOf(G, spot) - 0.1) / fold) + (this.beats || 0) / 4; }
       const only = stems.length === 1 && stems[0] === 'drums', shift = only ? 0 : Number.isInteger(this.tune) ? this.tune : H.shiftFor(this.base.key, f.key);
       const bars = B.at ? B.at.length - 1 : Math.max(0, Math.floor(H.barOf(B, this.base.frames / this.base.rate))), a = Math.ceil(H.barOf(G, 0) - 0.05), z = Math.floor(H.barOf(G, song.mix.frames / RATE)), end = Math.floor(z / fold + this.move), first = Math.ceil(a / fold + this.move - 0.05);
       if (Number.isInteger(this.after) && this.everywhere) this.afterAt = Math.max(0, H.barTime(B, Math.max(first, this.after)));
+      // Before the first bar of the song (counted backwards from there) it is heard from bar early[0] to early[1]; from there on it is written bar by bar.
+      this.early = (this.bars ? (this.bars[0] === '1' ? [first, end] : [0, 0]) : [Math.max(first, this.everywhere ? -Infinity : this.from || 0), end]).map((b) => Math.min(0, b));
       if (!this.bars) this.bars = Array.from({ length: bars }, (_, b) => (b >= Math.max(first, this.everywhere ? 0 : this.from || 0) && b < end ? '1' : '0')).join('');
       // Drums go faster or slower like a record if they need not go far, the rest keeps its pitch.
       const scale = RATE / this.base.rate, add = (st, q, plain) => { if (st.length || !stems.length) this.lanes.push(new Lane(st, q * scale, plain)); };
@@ -172,7 +174,7 @@
     // Seconds into its song at a sample of the song under it.
     when(i) { return H.barTime(this.G, (H.barOf(this.base.beat, i / this.base.rate - this.late) - this.move) * this.fold); }
     // The next moment from p on at which this deck is heard, or null.
-    next(p) { const B = this.base.beat, b = Math.max(0, H.barOf(B, p)); if (this.bars[Math.floor(b)] === '1') return p; const n = this.bars.indexOf('1', Math.floor(b)); return n < 0 ? null : Math.max(0, H.barTime(B, n)); }
+    next(p) { const B = this.base.beat, b = H.barOf(B, p), [x, y] = this.early; if (x < y && b < y) return Math.max(p, H.barTime(B, x)); const n = this.bars.indexOf('1', Math.max(0, Math.floor(b))); return n < 0 ? null : Math.max(p, H.barTime(B, n)); }
     // Starts making it from here on, or, where something is there already, from the end of that.
     restart(t) {
       const R = this.base.rate; const s = Math.max(0, Math.floor(t * R / HOP) * HOP), on = this.have.find(([a, b]) => s >= a && s <= b); this.at = on ? on[1] : s; this.start = on ? on[0] : s; this.begun = clock(); this.room = Math.max(0, this.start / R - this.here().p); this.turn++; this.flight = 0; this.sent = this.gets = 0; this.waiting = new Map();
@@ -197,7 +199,7 @@
         if (!this.ready) { this.ready = true; this.said = ''; this.tell({ ready: Object.assign(this.result, { from }) }); this.live.wave(this); } else if (this.thin) { this.thin = 0; this.say(''); this.tell({ join: true, from }); }
       } else if (this.thin && now - this.thin > 5) this.say('The PC is busy with something else: a moment…');
     }
-    limit() { return Math.min(this.base.frames, H.barTime(this.base.beat, this.bars.lastIndexOf('1') + 1) * this.base.rate); }
+    limit() { return Math.min(this.base.frames, H.barTime(this.base.beat, this.bars.lastIndexOf('1') + 1 || this.early[1]) * this.base.rate); }
     // Seconds that are asked for, but not laid out yet.
     on() { return (this.asks - Math.floor(this.when(this.at) * RATE)) / RATE; }
     // In how many seconds the next piece has to be there; null: none is wanted now. Whoever is waited for comes before those who have some in hand.
