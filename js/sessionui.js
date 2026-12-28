@@ -168,8 +168,12 @@
       const v = String(!!t.ai), n = this.page.title(s), say = !t.ai ? `AI is off: nothing is looked for on ${n}. Click: on` : t.pick || t.seeks || !this.view.song ? `AI is on: it looks for what goes with ${n} and recommends it. Click: off` : `AI is on, but found nothing that goes with ${n} here. Click: off`;
       if (b.getAttribute('aria-checked') !== v) b.setAttribute('aria-checked', v); if (b.title !== say) { b.title = say; b.setAttribute('aria-label', 'AI recommendations for ' + n); }
     }
-    // What stands where a recommendation will be, as long as it is looked for.
-    _none(t) { return t.ai && t.seeks && !t.pick ? 'AI is looking for something that fits…' : ''; }
+    // What stands where a recommendation would be: that it is looked for, or that there is none and why. With the AI on it is never just empty.
+    _none(t) {
+      const v = this.view; if (!t.ai || t.pick || !v.song) return ''; if (t.seeks) return 'AI is looking for something that fits…';
+      return `${v.state === 'wait' ? 'AI is waiting' : 'Nothing to recommend'}\n${v.why || 'No song fits well here.'}`;
+    }
+    _noneIn(r, b, say) { const [a, why] = say.split('\n'); b.append(h('span', '', a)); if (why) { b.append(h('small', '', why.split(/, so |[.:](?: |$)/)[0].replace(/^This song/, 'Song'))); b.title = why; } r.append(b); }
     // A recommendation, as a slot: started, added, or another one instead.
     _pickSlot(s, p, bar) {
       const r = h('div', 'ss-slot pick'), b = h('div', 'b'), sm = h('small'), of = p.part === s ? '' : ` (${this.page.title(p.part)})`, name = p.title + of; const bars = p.place && p.runs.length ? barsOf(p.runs) : ''; sm.append(h('b', '', 'AI ' + Math.round(p.score * 100) + '% '), h('span', 'why', p.why)); if (bars) sm.append(h('span', 'at', `from bar ${p.from + 1}`)); b.append(h('span', '', short(p.title) + of), sm); b.title = `${name}: ${p.why}${bars ? '\nGoes best at ' + bars : ''}`; r._src = { kind: 'clip', name: p.name, title: p.title, part: p.part };
@@ -190,7 +194,7 @@
               if (x.kind !== 'song') { const m = button('m', '⋯', () => this._pop(m, s, x.id), `${name}: ${x.kind === 'clip' ? 'line it up' : 'settings'}, volume, take it out`); r.append(m); r._src = this._srcOf(x); r._from = { stem: s, id: x.id }; }
             } else if (pick) {
               if (t.pick) { const q = this._pickSlot(s, pick); q.dataset.s = s; q.dataset.i = i; box.append(q); pick = null; continue; }
-              r.classList.add('none'); b.append(h('span', '', pick)); r.append(b); pick = null;
+              r.classList.add('none'); this._noneIn(r, b, pick); pick = null;
             } else r.append(b);      // nothing in it: only seen while something is dragged
             box.append(r);
           }
@@ -308,7 +312,7 @@
     _lane(s) { const l = h('div', 'ss-lane'); l.style.flex = 'none'; l.style.width = this.wide + 'px'; if (this.beatPx) { l.style.backgroundImage = `repeating-linear-gradient(90deg, rgba(255,255,255,.07) 0 1px, transparent 1px ${this.beatPx}px)`; l.style.backgroundPosition = this._time(0) / this.view.length * this.wide + 'px 0'; } if (s) l.dataset.s = l.dataset.lane = s; for (const [, x] of this.lines) { const g = h('i', 'grid'); g.style.left = x + 'px'; l.append(g); } return l; }
     // A stem: what is heard of it along the song. Under it, further in, everything that can play there, as in its slots; and what the AI recommends.
     _group(s) {
-      const v = this.view, t = v.stems[s], c = this.page.colour(s), title = this.page.title(s), own = !!t.slots[0] && t.slots[0].kind === 'song', put = t.slots.filter((x) => x && x.kind !== 'song'), none = this._none(t), more = put.length > 0 || !!t.pick || !!none, open = more && !this.closed.has(s);
+      const v = this.view, t = v.stems[s], c = this.page.colour(s), title = this.page.title(s), own = !!t.slots[0] && t.slots[0].kind === 'song', put = t.slots.filter((x) => x && x.kind !== 'song'), none = t.seeks ? this._none(t) : '', more = put.length > 0 || !!t.pick || !!none, open = more && !this.closed.has(s);
       const g = h('div', 'ss-group'), shade = {}; put.forEach((x, i) => { shade[x.id] = lighter(c, SHADES[i % SHADES.length]); }); const row = (kind) => { const r = h('div', 'ss-row ' + kind), hd = h('div', 'ss-h'), l = this._lane(s); hd.dataset.head = s; r.append(hd, l); g.append(r); return [hd, l]; }; g.style.setProperty('--c', c);
       const draw = (e, w, colour, at) => { const cv = h('canvas'); cv.width = Math.min(5000, Math.max(4, Math.round(parseFloat(e.style.width)))); cv.height = 52; if (w) this._draw(cv, w, colour, at); e.prepend(cv); };
       // The song's own stem is heard wherever no clip lies: there in colour, else grey.
@@ -393,8 +397,8 @@
     _paintLib() {
       const v = this.view; if (!v || !this.el.offsetParent || this.carry || this.renaming) return; if (this.tab === 'saved') return this._paintSaved();
       const songs = this.page.songs(), now = this.page.now().name, q = this.find.value.trim().toLowerCase(), picks = v.order.filter((s) => v.stems[s].pick).map((s) => [s, v.stems[s].pick]), live = this.page.live(), dev = this.page.devices(); if (this.parts.music.d.open && !this.mus && this.page.music) this._ask();
-      const sig = JSON.stringify([songs, now, q, this.lib, picks, v.state, v.sep && v.sep.on, v.order.map((s) => [v.stems[s].ai, v.stems[s].seeks]), live, dev, this.links, [...this.open], this.musN, this.at, this.atErr, Object.values(this.parts).map((p) => p.d.open)]); if (sig === this.sig.lib) return; this.sig.lib = sig; const P = this.parts, fill = (k, list, none, n) => { const b = P[k].b; if (P[k].d.open) { b.textContent = ''; if (list.length) b.append(...list); else if (none) b.append(h('p', '', none)); } set(P[k].i, n ? String(n) : ''); }, top = this.listEl.scrollTop;
-      picks.sort((a, b) => b[1].score - a[1].score); fill('rec', picks.slice(0, 6).map(([s, p]) => this._item({ kind: 'clip', name: p.name, title: p.title, part: p.part }, p.title, `${this.page.title(s)}: ${p.why}`, { fit: Math.round(p.score * 100) + '%' }, 'rec')), !v.order.some((s) => v.stems[s].ai) ? 'AI is off for every stem. Turn it on with the AI button of a stem.' : v.song ? (v.state === 'ready' && !v.order.some((s) => v.stems[s].seeks) ? 'Nothing fits this song well.' : 'Listening to this song…') : 'Play a song: what goes well with it is shown here.');
+      const sig = JSON.stringify([songs, now, q, this.lib, picks, v.state, v.why, v.sep && v.sep.on, v.order.map((s) => [v.stems[s].ai, v.stems[s].seeks]), live, dev, this.links, [...this.open], this.musN, this.at, this.atErr, Object.values(this.parts).map((p) => p.d.open)]); if (sig === this.sig.lib) return; this.sig.lib = sig; const P = this.parts, fill = (k, list, none, n) => { const b = P[k].b; if (P[k].d.open) { b.textContent = ''; if (list.length) b.append(...list); else if (none) b.append(h('p', '', none)); } set(P[k].i, n ? String(n) : ''); }, top = this.listEl.scrollTop;
+      picks.sort((a, b) => b[1].score - a[1].score); fill('rec', picks.slice(0, 6).map(([s, p]) => this._item({ kind: 'clip', name: p.name, title: p.title, part: p.part }, p.title, `${this.page.title(s)}: ${p.why}`, { fit: Math.round(p.score * 100) + '%' }, 'rec')), !v.order.some((s) => v.stems[s].ai) ? 'AI is off for every stem. Turn it on with the AI button of a stem.' : v.song ? v.why || (v.state === 'ready' && !v.order.some((s) => v.stems[s].seeks) ? 'Nothing fits this song well.' : 'Listening to this song…') : 'Play a song: what goes well with it is shown here.');
       const list = songs.filter((s) => !q || s.title.toLowerCase().includes(q)), rows = []; if (P.songs.d.open) for (const s of list) {
         const f = this.lib[s.name] || {}, raw = !!s.unsplit, open = this.open.has(s.name), src = { kind: 'clip', name: s.name, title: s.title }, e = this._item(src, s.title, raw ? (v.sep && v.sep.on === false ? 'not split: all of it is heard' : 'separated live while it plays') : '', { fit: typeof f.fit === 'number' && s.name !== now ? Math.round(f.fit * 100) + '%' : '', text: [f.bpm ? (f.loose ? '~' : '') + Math.round(f.bpm) : '', f.camelot || ''].filter(Boolean).join(' · ') }, s.name === now ? 'now' : ''), tw = button('tw', open ? '▾' : '▸', () => { if (open) this.open.delete(s.name); else this.open.add(s.name); this._paintLib(); }, `${open ? 'Hide' : 'Show'} the stems of ${s.title}`); if (f.how) e.title = f.how; tw.setAttribute('aria-expanded', String(open)); e.prepend(tw); e.append(button('pl', '▶', () => this.page.load(s.name), 'Play ' + s.title)); rows.push(e);
         if (open) for (const p of [...(raw ? FOUR : SIX.filter((x, i) => !f.has || f.has[i] >= 0.04)), 'all']) rows.push(this._item(Object.assign({}, src, { part: p }), p === 'all' ? 'All of it' : this.page.title(p), '', null, 'part'));

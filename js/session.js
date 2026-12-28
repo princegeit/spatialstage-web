@@ -253,7 +253,8 @@
         for (const o of all) if (o.place) { const at = o === x ? (t.cur.id === x.id ? Math.floor(bar) : lies(x.place, x.fix, null).first || 0) : o.from, p = lies(o.place, x.fix, at); places.set(o, Object.assign(placeOf(o.place), { move: at - (at - p.move) * k - by, mine: true })); }
       } else if (d.ai !== true) return;
       if (!(this._fixed && this._fixed.id === x.id && Date.now() - this._fixed.at < 1500 && !d.ai)) this._mark(); this._fixed = { id: x.id, at: Date.now() };
-      if (d.ai) { delete x.fix; for (const o of all) this._at(o, this._placeAt(x, o === x ? Math.max(0, Math.floor(bar)) : o.from) || (o === x && t.cur.id !== x.id && (this._best(x) || {}).place)); }
+      if (d.ai) { delete x.fix; for (const k of this.takes) if (k.src.id === x.id && k.state === 'work' && (k.at || Object.keys(k.fix).length)) k.late = true;      // still being made as somebody had set it: it no longer says where this lies
+        for (const o of all) this._at(o, this._placeAt(x, o === x ? Math.max(0, Math.floor(bar)) : o.from) || (o === x && t.cur.id !== x.id && (this._best(x) || {}).place)); }
       else { for (const k of ['beats', 'ms', 'by']) if (!f[k]) delete f[k]; if (f.speed === 1) delete f.speed; if (f.tune !== undefined && x.place && all.every((o) => !o.place || o.place.tune === f.tune)) delete f.tune; if (Object.keys(f).length) x.fix = f; else delete x.fix; for (const o of all) if (o.place && bars) o.place = Object.assign(shifted(o.place, bars), { mine: true }); for (const [o, p] of places) o.place = p; }
       for (const o of all) o._error = ''; this._forget(x.id); clearTimeout(this._later); this._later = setTimeout(() => this._store(), 600); if (this._later.unref) this._later.unref();
     }
@@ -431,9 +432,9 @@
         if (!there()) return this.host.drop(t);
         // Where this one lies; and its slot or clip, as far as that was not known.
         const own = Object.assign({ move: r.move - by, tune: t.at && t.at.tune !== undefined ? t.at.tune : r.shift || 0 }, r.z ? placeOf({ move: r.move - by, f: r.f, a: r.a, z: r.z, P: r.P, edge: r.edge }) : { first: Math.floor(r.first) - by, len: Math.max(4, Math.ceil((r.last - Math.floor(r.first)) / 4) * 4) }), p = of.place;
-        if (!p || !(p.z || p.len)) of.place = Object.assign({}, own, p ? plain(p) : null); else if (p.tune === undefined) p.tune = own.tune; if (!src.place) this._at(src, of.place);
+        if (!t.late) { if (!p || !(p.z || p.len)) of.place = Object.assign({}, own, p ? plain(p) : null); else if (p.tune === undefined) p.tune = own.tune; if (!src.place) this._at(src, of.place); }
         t.at = lies(own, fix, null); t.first = t.at.first; t.len = t.at.len; t.on = r.on || null; t.state = 'ready'; t.used = Date.now();
-        src._why = [...(r.faint ? [r.faint] : []), ...(r.loose ? ['no steady beat: followed as well as possible'] : []), ...(r.stems && t.part !== 'all' && !r.stems.includes(t.part) ? [`it has no ${t.part}: its ${r.stems.join(', ')}`] : []), tempoWord(r.change), ...tuneWord(r.shift), ...partWords(r.parts)].join(', '); src._error = of._error = '';
+        if (!t.late) src._why = [...(r.faint ? [r.faint] : []), ...(r.loose ? ['no steady beat: followed as well as possible'] : []), ...(r.stems && t.part !== 'all' && !r.stems.includes(t.part) ? [`it has no ${t.part}: its ${r.stems.join(', ')}`] : []), tempoWord(r.change), ...tuneWord(r.shift), ...partWords(r.parts)].join(', '); src._error = of._error = '';
       } catch (e) { this.takes = this.takes.filter((x) => x !== t); if (e.message !== 'given up') { this._failed(src, cut(e.message || e, 200)); of._error = src._error; for (const x of Object.values(this.tracks)) if (x.next && x.next.id === src.id) x.next = null; } }
       src._say = ''; this.host.changed();
     }
@@ -511,11 +512,16 @@
       const want = t.hand !== null ? t.hand : plan ? plan.src : rest, x = this._src(stem, want) || { id: rest, kind: rest }, of = t.hand !== null ? x : plan; let to = { id: x.id };
       if (x.kind === 'clip') {
         let k = null; if (bar !== null && bar >= 0) {
+          const end = plan && t.hand === null ? plan.from + plan.bars : this.info.n, left = (q) => (q.first + q.len - bar) * spb, here = (q) => !!q && this._covers(q, bar) && this._there(q, n.position + LEAD_S), round = (q) => this.takes.find((o) => o.state === 'ready' && o.stem === stem && o.src.id === x.id && o.first === q.first + q.len && alike(o.at, q.at));
           k = this._need(stem, of, x, bar, t.hand !== null); if (k && this._covers(k, bar)) { k.used = Date.now(); if (!this._arm(k) || !this._there(k, n.position + LEAD_S)) k = null; } else k = null;      // (it may begin in a moment only)
-          // Lined up anew, or the next clip of it lies otherwise: what is heard of it goes on until that is there.
-          const old = t.cur.id === x.id && t.cur.take; if (!k && old && this._covers(old, bar) && this._there(old, n.position + LEAD_S)) { k = old; k.used = Date.now(); }
+          // Lined up anew, or the next clip of it lies otherwise: what is heard of it goes on until that is there, if need be once round again; and a little longer if
+          // that one would be over before what follows it is there.
+          const due = k, old = t.cur.id === x.id && t.cur.take, set = (q) => { if (q) { q.used = Date.now(); q.keep = true; } return !!q && this._arm(q); }; if (old && old !== k) {
+            const more = round(old), short = !!k && k.first + k.len < end && left(k) < 2 + this.took && !set(round(k));
+            if (!k || (short && (more || left(old) > left(k) + 0.5))) { if (more) more.keep = true; if (left(old) < 3) set(more); if (here(old)) k = old; else if (!k && here(more) && set(more)) k = more; if (k) k.used = Date.now(); }
+          }
           // It begins anew: that has to be there before this one is over.
-          const p = of.place; if (k && (k.first + k.len - bar) * spb < SOON_S + this.took * 1.5 && k.first + k.len < (plan && t.hand === null ? plan.from + plan.bars : this.info.n)) { const q = this._need(stem, of, x, k.first + k.len); if (q) { q.used = Date.now(); if ((k.first + k.len - bar) * spb < 8) { q.keep = true; this._arm(q); } } } if (!p) k = null;
+          const s = due || k; if (s && of.place && left(s) < SOON_S + this.took * 1.5 && s.first + s.len < end) { const q = this._need(stem, of, x, s.first + s.len); if (q) { q.used = Date.now(); if (left(s) < 8) set(q); } }
         }
         to = k ? { id: x.id, take: k } : { id: rest, wait: x.id };
       } else if (!FIXED.has(x.id)) { const e = this.host.ext.state(stem, x); if (t.cur.id === x.id && e.dead) { if (t.hand === x.id) t.hand = null; to = { id: rest }; } else if (t.cur.id !== x.id && !e.ready) to = { id: rest, wait: x.id }; }
