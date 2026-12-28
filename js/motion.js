@@ -486,7 +486,7 @@
         if (live) return Math.max(-1, Math.min(1, live.curve(name, false, live.at(engine.ctx.currentTime) + BEAT_LEAD_MS / 1000 * SSLive.FPS) / 90));
         const song = engine.song;
         if (!song || !(song.duration > 0)) return null;
-        if (!song.buffers[s]) return undefined;                // not in this song: not waited for (the rig: upmixSource)
+        if (!engine.hasStem(s)) return undefined;              // not in this song: not waited for (the rig: upmixSource)
         if (!song.curves['balance:' + s] && budget-- <= 0) return null;
         return SSPerform.mixAt(engine.curveOf(s, 'balance'), engine.position() + SSPerform.UPMIX_LEAD, song.duration);
       };

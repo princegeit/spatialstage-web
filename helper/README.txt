@@ -55,9 +55,12 @@ under a minute) and the page plays it. Up to 30 minutes; live streams are
 left out. The last few downloads are kept in the "online" folder. Only
 download what you have the right to use.
 
-Songs on the Decks (helper 1.5): a song that was never split can be dragged
-onto a stem in the page's Decks. The helper takes the chosen part out of it
-in a few seconds, with the separator of Live separate (set that up once).
+Songs that are not split (helper 1.7): they are separated while they play,
+with the separator of Live separate (set that up once). Such a song starts
+after a second or two, with its vocals, drums, bass and the rest on their
+own stems; dragged onto a stem of another song only that part of it is heard.
+"Live sep" on the page turns this off and on. Splitting it as above takes
+longer and sounds better.
 
 Live separate (helper 1.4): splits a browser tab, a sound input or a link
 into vocals, drums, bass and other WHILE it plays, about 0.17 seconds

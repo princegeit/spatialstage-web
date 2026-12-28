@@ -28,7 +28,7 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'   # Invoke-WebRequest is many times slower with its progress bar
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 
-$Version    = '1.4.1'   # the same as VERSION in spatialstage_helper.py
+$Version    = '1.7.0'   # the same as VERSION in spatialstage_helper.py
 $PyVersion  = '3.11.9'   # last 3.11 with Windows binaries; the combination below is tested on it
 $Torch      = '2.14.0'
 $Demucs     = '4.1.0'

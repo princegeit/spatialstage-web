@@ -1629,13 +1629,15 @@ async function loadSongIndex(i, autoplay, startAt, keepSetup) {
   renderSongs(); refreshTransportButtons();
   try {
     const early = nextUp && nextUp.song === song ? nextUp.decoded : null; nextUp = null;
+    const apart = ownFirst(song, typeof startAt === 'number' ? startAt : 0);      // a song that is not split: its first seconds are separated meanwhile
     const decoded = (early && await early) || await SSSongs.decodeSong(song, engine, (x) => { if (seq === loadSeq) showLoadProgress(x); });
     if (seq !== loadSeq) return; // a newer selection superseded this one
+    await apart; if (seq !== loadSeq) return;
     const here = engine.position() + (engine.playing ? 0.05 : 0);      // the same song once more: from where it has got to
     const loaded_ = await engine.loadSong(decoded, () => seq === loadSeq);
     if (!loaded_) return;
     song.duration = loaded_.duration;
-    loadedSong = song;
+    loadedSong = song; ownGive(song);
     const play = loading.autoplay;
     loading = null;
     // A song change loads that song's setup, as on the rig.
@@ -1668,7 +1670,7 @@ setInterval(() => {
   if (!nextUp || nextUp.song !== next) {
     if (left < OVER_S) return;
     if (isPhone) engine.hold(READ_AHEAD_S + 5);
-    const up = nextUp = { song: next, ready: false, decoded: SSSongs.decodeSong(next, engine, () => {}).then((d) => { up.ready = true; return d; }, () => null) };
+    const up = nextUp = { song: next, ready: false, decoded: SSSongs.decodeSong(next, engine, () => {}).then((d) => { up.ready = true; return d; }, () => null) }; ownFirst(next, 0, true);
   }
   if (left <= OVER_S && nextUp.ready) loadSongIndex(songs.indexOf(next), true);
 }, 200);
@@ -2205,7 +2207,7 @@ function refreshTransportButtons() {
   refreshStatus();
 }
 engine.onStateChange = () => {
-  refreshTransportButtons();
+  refreshTransportButtons(); if (music.active()) music.live('now', liveNow());
   // the beat analysis reports progress through here
   if (activeSpatialStem && spatial[activeSpatialStem].fftMode === 6 && !beatBlock.hidden) beatsHintEl.textContent = beatsHintText(spatial[activeSpatialStem]);
 };
@@ -3017,7 +3019,7 @@ function sepEnded() {
 // A choice in the panel. While it runs it is heard at once; a link only once it is loaded.
 // The same as somebody does it in the panel: what it hears goes onto the slots of its four stems (js/session.js).
 const sepChoice = () => ({ source: sep.source, file: sep.file || undefined, device: sep.source === 'device' ? devId(sep.deviceId) : undefined });
-async function sepPress() { if (sep.on) return sepTurn(false); sources.mine = false; sources.sepQuiet = 0; await sepTurn(true); if (sep.on) session.handle({ live: Object.assign({ on: true, soft: true }, sepChoice()) }); }
+async function sepPress() { if (sep.on) return sepTurn(false); sources.mine = false; sources.idle = 0; await sepTurn(true); if (sep.on) session.handle({ live: Object.assign({ on: true, soft: true }, sepChoice()) }); }
 async function sepPick(patch) {
   const had = JSON.stringify(sepChoice()), at = SEP_STEMS.filter((s) => layers.live(s)); await sepChange(patch);
   if (sep.on && JSON.stringify(sepChoice()) !== had) session.handle({ live: Object.assign({ on: true, soft: !at.length, stems: at.length ? at : SEP_STEMS }, sepChoice()) });
@@ -3853,9 +3855,18 @@ setInterval(() => { if (djWin.isOpen || dj.set) djLearn(); djLook(); }, 5000);
 
 // What was found of a song (djmash.js look), and the waveforms the screen asks for. A phone has no memory for a second
 // song: there the slots take inputs, links and instruments only.
-const deckInfo = new Map(), deckWaves = new Map();
+const deckInfo = new Map(), deckWaves = new Map(), deckStems = new Map(), deckLooks = new Map();      // the third: how loud each of its stems is along it; the last: being looked at
 let deckWork = 0, deckIds = 0;
 const deckKeep = (map, k, v, most) => { map.delete(k); map.set(k, v); if (map.size > most) map.delete(map.keys().next().value); return v; };
+// It takes seconds to find, so it is kept for the next time: { info, wave, stems } by djId.
+const looks = (() => {
+  const MOST = 300, key = (id) => '1|' + id, db = isPhone ? null : new Promise((ok) => { try { const r = indexedDB.open('spatialstage-looks', 1); r.onupgradeneeded = () => r.result.createObjectStore('songs'); r.onsuccess = () => ok(r.result); r.onerror = r.onblocked = () => ok(null); } catch (e) { ok(null); } });
+  const on = async (mode, f) => { const d = await db; return d && new Promise((ok) => { try { const t = d.transaction('songs', mode), q = f(t.objectStore('songs')); t.oncomplete = () => ok((q && q.result) || null); t.onerror = t.onabort = () => ok(null); } catch (e) { ok(null); } }); };
+  return { get: (id) => on('readonly', (s) => s.get(key(id))), put: (id, v) => { const ids = pref('lookIds', []).filter((x) => x !== id).concat(id), old = ids.splice(0, Math.max(0, ids.length - MOST)); setPref('lookIds', ids); return on('readwrite', (s) => { for (const x of old) s.delete(key(x)); s.put(v, key(id)); }); } };
+})();
+function deckKnown(name, { info, wave, stems }) { info = deckKeep(deckInfo, name, info, 300); info.wave = name + '#' + ++deckIds; deckKeep(deckWaves, info.wave, wave, 12); deckKeep(deckStems, name, stems, 300); return info; }
+// What was found of it some other time.
+async function deckRecall(name) { const s = songs.find((x) => x.name === name), had = s && !deckInfo.has(name) && await looks.get(djId(s)); if (had && had.info && had.wave && had.stems && !deckInfo.has(name)) deckKnown(name, had); return deckInfo.get(name) || null; }
 // A song's info; with stems: also those of it, as { rate, frames, st }.
 // A piece of the DJ's mix is no song of the list: it goes by a name of its own, and is what the player holds.
 const mixIds = new WeakMap(); let mixCount = 0;
@@ -3863,11 +3874,15 @@ const mixId = (song) => { if (!mixIds.has(song)) mixIds.set(song, 'mix piece ' +
 const isMix = () => !!engine.song && !songs.some((s) => s.name === engine.song.name);
 // Songs that are not split: those of a folder of this PC, and those of the list that still play as one sound.
 const plainSong = (name) => { const s = songs.find((x) => x.name === name); return s && canSplit(s) ? s : null; };
-const music = SSMusic.create({ fileOf: (name) => (plainSong(name) || {}).file || null, changed: () => { if (!sesWin) return; sesWin.musicChanged(); if (sepOpen && sep.source === 'file') sepPicker.load(); if (sepFile.state === 'error' && sepFile.file && music.find(sepFile.file.name)) sepFile.again(); }, sound: (k, run, at, x) => { const l = liveSounds.get(run); if (l) engine.addPart(l, at, x); }, cleared: (run) => { const l = liveSounds.get(run); if (l) l.parts.length = 0; } });
+const music = SSMusic.create({ fileOf: (name) => (plainSong(name) || {}).file || null, changed: () => { if (!sesWin) return; sesWin.musicChanged(); if (sepOpen && sep.source === 'file') sepPicker.load(); if (sepFile.state === 'error' && sepFile.file && music.find(sepFile.file.name)) sepFile.again(); }, sound: (k, run, at, x) => { const l = liveSounds.get(run); if (l) engine.addPart(l, at, x); } });
 const liveSounds = new Map();      // run -> a sound that is still being made
 async function deckLook(name, stems, strict) {
+  while (deckLooks.has(name)) await deckLooks.get(name); let done; deckLooks.set(name, new Promise((r) => { done = r; }));
+  try { return await deckLookAt(name, stems, strict); } finally { deckLooks.delete(name); done(); }
+}
+async function deckLookAt(name, stems, strict) {
   const piece = isMix() && mixId(engine.song) === name, song = piece ? { name } : songs.find((s) => s.name === name); if (!song) throw new Error('it is not in the list');
-  let info = deckInfo.get(name); if (info && !stems) return { info };
+  let info = deckInfo.get(name) || (piece ? null : await deckRecall(name)); if (info && !stems) return { info };
   if (info && stems) stems = SSDJMash.audible(info.facts, stems, strict);
   const d = engine.song && (piece || engine.song.name === name) && engine.song.base === undefined && Object.keys(engine.song.buffers).length ? { sampleRate: Object.values(engine.song.buffers)[0].sampleRate, stems: Object.fromEntries(Object.entries(engine.song.buffers).map(([s, b]) => [s, [b.getChannelData(0).slice(), b.getChannelData(1).slice()]])) } : await djDecode(song);
   const src = SSDJWeb.source(d); let want = SSDJMix.STEMS.map((s) => !stems || stems.includes(s));
@@ -3875,22 +3890,75 @@ async function deckLook(name, stems, strict) {
   let st = src.st.map((s, i) => { if (!s || (info && !want[i])) return null; const own = (a) => (a.byteLength === a.buffer.byteLength ? a : a.slice()), L = own(s.L); let R = own(s.R); if (R.buffer === L.buffer) R = R.slice(); return [L, R]; });
   if (!info) {
     const r = await SSDJWeb.work({ op: 'look', keep: !!stems, src: { st, rate: src.rate, frames: src.frames } }, st.filter(Boolean).flat().map((a) => a.buffer));
-    info = deckKeep(deckInfo, name, r.info, 300); info.wave = name + '#' + ++deckIds; deckKeep(deckWaves, info.wave, r.wave, 12); st = r.st;
+    if (!piece && !d.fallback) looks.put(djId(song), { info: r.info, wave: r.wave, stems: r.stems }); info = deckKnown(name, r); st = r.st;
     if (stems) { stems = SSDJMash.audible(info.facts, stems, strict); want = SSDJMix.STEMS.map((s) => stems.includes(s)); }
     if (!piece && !d.fallback && !djFacts[djId(song)]) { djFacts[djId(song)] = info.facts; setPref('djFacts', djFacts); }
   }
   return { info, stems, src: stems && { rate: src.rate, frames: src.frames, st: st.map((s, i) => (want[i] ? s : null)) } };
 }
-const liveNow = () => ({ id: isMix() ? mixId(engine.song) : engine.song ? engine.song.name : null, position: engine.song ? engine.position() : 0, playing: engine.playing });
+const liveNow = () => ({ id: isMix() ? mixId(engine.song) : engine.song ? engine.song.name : null, position: engine.song ? engine.position() : 0, playing: engine.playing, t: Date.now() / 1000 });
 setInterval(() => { if (music.active()) music.live('now', liveNow()); }, 200);
+/* ---- "own": a song that is not split and plays itself is separated while it plays (the rig: bridge/server.js "own") ----
+ * All of it is on `other`; decklive.js makes its four stems of it, piece by piece ahead of where it plays, and the player puts them in its place (engine.js
+ * newOwn). It begins when its first seconds are there; what played before goes on meanwhile. The switch "Live sep" (session.js split) turns it off: then all
+ * of it is on Other again. What is there is kept as long as the song is the one that plays. */
+const OWN_FIRST_S = 3, OWN_MOST_MS = 12000, OWN_AGAIN_MS = 10000, OWN_NEWS_MS = 2500, OWN_LONG_S = 380;
+const owns = new Map();                     // song of the list -> { own: engine.js newOwn, run, have: [[from, to]] in samples, from, no: why not, at: when that was, wave }
+let ownNews = 0, ownSaid = '', ownSoon = null, ownWait = null;      // ownWait: the song that is being opened, { song, ok, at }
+const ownCan = (song) => !!song && !isPhone && canSplit(song) && !!session && session.split;
+// The song that plays, if it is one of those.
+const ownNow = () => { const s = engine.song, song = s && [loadedSong, loading && loading.was.song].find((x) => x && x.name === s.name); return song && !isPhone && canSplit(song) && Object.keys(s.buffers).join() === 'other' ? song : null; };
+const ownHas = (o, from, secs) => { const a = from * o.own.rate, b = Math.min(a + secs * o.own.rate, (o.secs || Infinity) * o.own.rate - 4096); return !!o.done || o.have.some(([x, y]) => x <= a + 4096 && y >= b); };
+function ownRun(song, from) {
+  const o = owns.get(song) || { own: engine.newOwn(), have: [], wave: null }; owns.set(song, o); Object.assign(o, { no: '', at: 0, from }); const long = (song.duration || 0) > OWN_LONG_S;
+  o.run = music.own(song.file, { id: song.name, have: o.have, from, over: 1024, ahead: long ? 60 : 0 }, {
+    part: (at, x, start, end) => { const left = engine.addOwn(o.own, at, x, start, end); ownLay(o, at, x); if (left) { o.have = left; o.done = false; music.live('owned', o.run, left); } ownGive(song); },
+    told: (m) => { if (owns.get(song) !== o) return; if (m.have) o.have = m.have; if (m.done) { o.done = true; music.unown(o.run); o.run = 0; engine.ownDone(o.own); ownNews++; } if (m.no !== undefined) { o.run = 0; o.no = m.no; o.at = Date.now(); } ownStep(); },
+  }); music.live('now', liveNow()); return o;
+}
+// The player gets what there is of the song that plays, from the first piece on.
+function ownGive(song) { const o = owns.get(song); if (!o || !engine.song || engine.song.own === o.own || !o.have.length && !o.own.parts.length || ownNow() !== song || !session.split) return; o.secs = engine.song.duration; o.own.on = true; engine.setOwn(o.own); refreshCards(); requestRadar(); session.host.changed(); }
+// Its first seconds, before it begins: a promise; soon: it is only to be ready later. It does not wait for ever.
+function ownFirst(song, from, soon) {
+  if (ownWait && !soon) { ownWait.ok(); ownWait = null; } if (!ownCan(song)) return null; let o = owns.get(song); if (!o || (!o.run && !o.done)) o = ownRun(song, from); if (soon || ownHas(o, from, OWN_FIRST_S)) return null;
+  return new Promise((ok) => { ownWait = { song, ok, from, at: Date.now() }; ownStep(); });
+}
+function ownStep() {
+  if (!session) return; const t = Date.now(), now = ownNow(), w = ownWait;
+  if (w) { const o = owns.get(w.song); if (!o || o.no || !session.split || ownHas(o, w.from, OWN_FIRST_S) || t - w.at > OWN_MOST_MS) { ownWait = null; w.ok(); } }
+  for (const [song, o] of [...owns]) {
+    const used = song === now || (loading && loading.song === song) || (nextUp && nextUp.song === song); if (!used) { if (o.run) music.unown(o.run); owns.delete(song); continue; }
+    if (!session.split && o.run) { music.unown(o.run); o.run = 0; } if (o.own.on !== session.split && engine.song && engine.song.own === o.own) { engine.ownOn(o.own, session.split); refreshCards(); requestRadar(); }
+  }
+  if (now && session.split) { const o = owns.get(now); if (!o || (!o.run && !o.done && (!o.no || t - o.at > OWN_AGAIN_MS))) ownRun(now, null); else if (o) ownGive(now); }
+  const said = JSON.stringify(ownSay()); if (said !== ownSaid) { ownSaid = said; session.host.changed(); }
+}
+setInterval(ownStep, 200);
+// For the screen: what it waits for, or why there are no stems.
+function ownSay() {
+  const song = ownWait ? ownWait.song : ownNow(); if (!session.split || !song) return { say: '', error: '' }; const o = owns.get(song);
+  if (o && o.no) return { say: '', error: music.lack ? music.lack + ' All of this song is on Other.' : `This song cannot be separated: ${o.no}` };
+  return { busy: !!ownWait || !o || !ownHas(o, engine.position(), engine.playing ? 0.2 : 1), say: ownWait ? `Separating ${song.name}: it starts in a moment.` : '', error: '' };
+}
+// How loud its stems are, as far as they are there (30 a second, js/djmash.js peaks).
+function ownLay(o, at, x) {
+  const step = o.own.rate / SSSession.PEAK_RATE, n = x.other[0].length, end = Math.ceil((at + n) / step) + 1, w = o.wave || (o.wave = {});
+  for (const s of SEP_STEMS) { const had = w[s]; if (!had || had.length < end) { w[s] = new Uint8Array(Math.max(end + 1800, had ? 2 * had.length : 0)); if (had) w[s].set(had); } SSSession.peaks(w[s], at, x[s][0], x[s][1], n, step); }
+  if (!ownSoon) ownSoon = setTimeout(() => { ownSoon = null; ownNews++; session.host.changed(); }, OWN_NEWS_MS);
+}
+// all: how loud all of the song is, which is on Other where it is not separated.
+function ownWave(o, all) {
+  const step = o.own.rate / SSSession.PEAK_RATE, n = all.length, out = {}; for (const s of SEP_STEMS) { out[s] = new Uint8Array(n); if (o.wave) out[s].set(o.wave[s].subarray(0, n)); }
+  const rest = out.other, had = rest.slice(); rest.set(all); if (o.wave) for (const [a, b] of o.have) { const i = Math.ceil(a / step), j = o.done ? n : Math.floor(b / step); if (j > i) rest.set(had.subarray(i, j), i); } return out;
+}
 const deckBusy = async (f) => { deckWork++; try { return await f(); } finally { deckWork--; } };
 // k: a take of the session, or 2, what the separator hears. Its sound is needed, or (null) not any more.
 const liveKeep = (k, sound) => { music.live('keep', k, sound ? sound.run || 0 : null); for (const [n, s] of [...liveSounds]) if (s.k === k && s !== sound && (!sound || !music.waits(n))) liveSounds.delete(n); };
 // An unsplit song along the song `base`, made as it is heard. What it gives: the sound, and what decklive.js said of it.
-async function deckLiveStart(k, base, o, on) {
+async function deckLiveStart(k, base, o, on, begun) {
   await engine.ensure(); const B = (await deckLook(base)).info, sound = { k, rate: B.rate, length: B.frames, duration: B.frames / B.rate, parts: [] }; music.live('now', liveNow());
-  const r = await music.start(k, Object.assign({ base: { beat: B.beat, key: B.key, rms: B.rms, rate: B.rate, frames: B.frames }, baseId: base }, o), Object.assign({ run: (n) => { sound.run = n; liveSounds.set(n, sound); }, there: (from) => { sound.since = from === null ? Infinity : from; } }, on));
-  return { r, sound };
+  const made = music.start(k, Object.assign({ base: { beat: B.beat, key: B.key, rms: B.rms, rate: B.rate, frames: B.frames }, baseId: base }, o), Object.assign({ run: (n) => { sound.run = n; liveSounds.set(n, sound); }, there: (from) => { sound.since = from === null ? Infinity : from; } }, on));
+  if (begun) begun(() => liveKeep(k, null)); return { r: await made, sound };
 }
 // What Live separate hears can be a song of the music folder (js/layers.js; the rig's sepFile).
 const sepFile = new SSLayers.FileSource({
@@ -3926,9 +3994,24 @@ sources = new SSSources.Sources({
     if (sep.on) sepChange(patch); else { Object.assign(sep, patch); saveSep(); sepTurn(true); }
   },
   sepGain: (s, g) => layers.volume(s, g), changed: () => { session.host.changed(); refreshCards(); },
+  needs: () => music.active(), rested: () => { session._say('Live separate was turned off, as no stem played it. Start one of its slots and it comes back.', 15000); session.host.changed(); },
 });
 setInterval(() => sources.tick(), 200);
 let sesSoon = 0, sesLib = '';
+// A stem of another song is made once, for any place in this one (djmash.js layer, whole), and the player is only told where it lies: which songs,
+// stems, key and tempo -> { sound, zero, sounds, ... }, the one used last at the end.
+const deckMade = new Map(), MADE_KEEP = 3;
+async function sessionRender({ base, from, stems, move, beats, tune, speed = 1, ms = 0, after }) {
+  const B = (await deckLook(base)).info, key = (t) => [B.wave, from, stems.join('+'), stems.join() === 'drums' ? 0 : t, speed].join('|'), known = Number.isFinite(move) && Number.isInteger(tune) ? key(tune) : null, wave = 'take#' + ++deckIds;
+  let x = known && deckMade.get(known), parts = null; const quick = !!x;
+  if (x) { deckKeep(deckMade, known, x, MADE_KEEP); parts = SSDJMash.placed(B, (await deckLook(from)).info, x.stems, { move, tune, speed }).parts; } else {
+    const g = await deckLook(from, stems), r = await SSDJWeb.work({ op: 'layer', src: g.src, info: g.info, base: B, stems: g.stems, move, beats, tune, speed, ms, from: after, soon: move === undefined }, g.src.st.filter(Boolean).flat().map((a) => a.buffer));
+    const sound = engine.ctx.createBuffer(2, r.audio[0].length, B.rate); r.audio.forEach((a, c) => sound.copyToChannel(a, c)); move = r.move; parts = r.parts;
+    x = { sound, wave: r.wave, whole: r.whole, zero: r.zero, sounds: r.sounds, f: r.f, P: r.P, edge: r.edge, shift: r.shift, change: r.change, loose: r.loose, stems: g.stems }; if (x.whole) deckKeep(deckMade, key(x.shift), x, MADE_KEEP);
+  }
+  const by = x.whole ? SSDJMash.later(B.beat, x.zero, move, ms) : 0; deckKeep(deckWaves, wave, x.whole ? SSDJMash.waveAt(x.wave, by, B.frames / B.rate) : x.wave, 30);
+  return { ...SSDJMash.span(B.n, x.sounds, x.f * speed, move), move, shift: x.shift, change: x.change, loose: x.loose, stems: x.stems, parts, a: x.sounds.a, z: x.sounds.z, f: x.f, P: x.P, edge: x.edge, quick, wave, sound: x.whole ? { buffer: x.sound, shift: by } : x.sound };
+}
 session = new SSSession.Session({
   layers, ext: sources, voices: 8, settle: 60, spare: 2,
   stems: () => ALL_STEMS.filter((s, i) => i < 6 || (IS_INPUT.has(s) ? inputAdded[s] : songHasParts())).map((stem) => ({ stem, input: IS_INPUT.has(stem), part: IS_PART.has(stem) })),
@@ -3944,18 +4027,15 @@ session = new SSSession.Session({
     const at = () => songs.findIndex((x) => x.name.toLowerCase() === s.title.toLowerCase()); if (at() < 0) await addFiles([await music.file(name)]);
     if (at() < 0) throw new Error('this file cannot be read'); if (loading ? loading.song !== songs[at()] : songs[at()] !== loadedSong || !engine.playing) loadSongIndex(at(), true);
   },
-  // Only what has been on a slot or has played: a song has to be read whole for this.
-  compare: async (base, names, stems) => SSDJWeb.work({ op: 'rank', stems, base: (await deckLook(base)).info, guests: names.filter((n) => deckInfo.has(n)).map((name) => ({ name, info: deckInfo.get(name) })) }, []),
-  render: ({ base, from, stems, move, tune, after }) => deckBusy(async () => {
-    const B = (await deckLook(base)).info, g = await deckLook(from, stems), wave = 'take#' + ++deckIds;
-    const r = await SSDJWeb.work({ op: 'layer', src: g.src, info: g.info, base: B, stems: g.stems, move, tune, from: after, soon: move === undefined }, g.src.st.filter(Boolean).flat().map((a) => a.buffer));
-    const sound = engine.ctx.createBuffer(2, r.audio[0].length, B.rate); r.audio.forEach((a, c) => sound.copyToChannel(a, c)); deckKeep(deckWaves, wave, r.wave, 30);
-    return { move: r.move, shift: r.shift, change: r.change, loose: r.loose, stems: g.stems, parts: r.parts, first: r.first, last: r.last, on: r.on, wave, sound };
-  }),
-  live: async ({ base, from, stems, move, tune, after }, say) => {
-    const id = ++deckIds, k = 'take' + id, wave = 'take#' + id, { r, sound } = await deckLiveStart(k, base, { name: from, stems, move, tune, after, everywhere: true }, { say, wave: (w) => deckKeep(deckWaves, wave, w, 30) });
-    liveKeep(k, sound); return { move: r.move, shift: r.shift, change: r.change, loose: r.loose, stems: r.stems, whole: r.whole, first: r.first, last: r.last, on: r.on, wave, sound };
+  // Only what was looked at so far: a song has to be read whole for this. What is recommended is, one after the other (deckAhead).
+  compare: async (base, names, stems) => { const b = (await deckLook(base)).info, guests = []; for (const name of names) { const info = await deckRecall(name); if (info) guests.push({ name, info }); } return SSDJWeb.work({ op: 'rank', stems, base: b, guests }, []); },
+  render: (o) => deckBusy(() => sessionRender(o)),
+  live: async ({ base, from, stems, move, beats, tune, speed, ms, after }, say, begun) => {
+    const id = ++deckIds, k = 'take' + id, wave = 'take#' + id, { r, sound } = await deckLiveStart(k, base, { name: from, stems, move, beats, tune, speed, ms, after, everywhere: true }, { say, wave: (w) => deckKeep(deckWaves, wave, w, 30) }, begun);
+    liveKeep(k, sound); return { move: r.move, shift: r.shift, change: r.change, loose: r.loose, stems: r.stems, faint: r.faint, first: r.first, last: r.last, on: r.on, a: r.a, z: r.z, f: r.f, P: r.P, edge: r.edge, wave, sound };
   },
+  own: () => (isPhone ? null : Object.assign(ownSay(), { news: ownNews })),
+  stemsOf: (name) => (deckStems.has(name) ? 'stems|' + name : null),
   arm: (v, sound, stem, over) => { if (canPlace(sound, over, 'v' + v)) engine.setLayer('v' + v, sound, undefined, stem); },
   level: (v, gain, ms) => engine.setLayerGain('v' + v, gain, ms),
   drop: (take) => { deckWaves.delete(take.wave); if (take.sound && take.sound.k) liveKeep(take.sound.k, null); },
@@ -3978,10 +4058,11 @@ sesWin = SSSessionUI.create({
   send: (m) => session.handle(m).catch((e) => toast(e.message, 4000)), panel: $('stemCol'), grid: stemGrid, card: (s) => (cards[s] ? cards[s].card : null), title: stemTitle, colour: (s) => STEM_COLOR[s],
   muted: (s) => mutedStems.has(s), setMuted: (s, on) => setMuted(s, on, true), add: addStemBtn, level: (s) => engine.levelOf(s), icon: (s) => ICONS[s],
   library: () => session.library(), wave: async (id) => { const w = deckWaves.get(id); if (!w) throw new Error('gone'); return w; },
-  stemWaves: async () => {
-    const song = engine.song; if (!song) throw new Error('no song'); if (stemWavesOf.has(song)) return stemWavesOf.get(song); const out = {};
+  stemWaves: async (id) => {
+    if (String(id).startsWith('stems|')) { const w = deckStems.get(id.slice(6)); if (!w) throw new Error('gone'); return w; }
+    const song = engine.song; if (!song) throw new Error('no song'); const o = song.own && song.own.on && [...owns.values()].find((x) => x.own === song.own), mine = (w) => (o && w.other ? ownWave(o, w.other) : w); if (stemWavesOf.has(song)) return mine(stemWavesOf.get(song)); const out = {};
     for (const s in song.buffers) { const b = song.buffers[s], step = b.sampleRate / SSSession.PEAK_RATE, zero = Math.round((song.base || 0) * SSSession.PEAK_RATE), w = out[s] = new Uint8Array(Math.ceil(b.length / step) + zero + 1); SSSession.peaks(w.subarray(zero), 0, b.getChannelData(0), b.getChannelData(b.numberOfChannels > 1 ? 1 : 0), b.length, step); await new Promise((r) => setTimeout(r, 0)); }
-    stemWavesOf.set(song, out); return out;
+    stemWavesOf.set(song, out); return mine(out);
   },
   songs: () => songs.map((s) => ({ name: s.name, title: s.name, duration: s.duration || null, unsplit: canSplit(s) })),
   now: () => ({ name: engine.song ? engine.song.name : null, title: currentSongName() || '', playing: engine.playing, position: engine.song ? engine.position() : 0, duration: engine.song ? engine.song.duration : 0 }),
@@ -4000,6 +4081,14 @@ sesWin = SSSessionUI.create({
   music: { list: async (q) => music.list(q), pick: music.pick, again: music.again, remove: async (f) => music.remove(f) },
 });
 $('app').appendChild(sesWin.el); showSession();
+// Where in this song the recommended ones go best is only known once they were looked at bar by bar: one at a time, when nothing else is to be done.
+const deckBad = new Set(); let deckAt = false;
+async function deckAhead() {
+  if (isPhone || deckAt || djLooking || !engine.ctx || (document.hidden && !engine.playing) || deckWork || dj.adding || (dj.set && dj.set.phase === 'prepare') || loading || sep.on) return;
+  const name = session.wants().find((n) => !deckInfo.has(n) && !deckBad.has(n)); if (!name) return;
+  deckAt = true; try { await deckBusy(() => deckLook(name)); session.learned(true); } catch (e) { deckBad.add(name); } finally { deckAt = false; }
+}
+setInterval(deckAhead, 3000);
 // What was on before: instruments and links of the added stems (inputs when they are opened, restoreLiveInputs).
 for (const j of INPUT_STEMS) if (inputAdded[j]) { const st = instruments.status().stems[j]; if (st.inst > 0) session.adopt(j, { kind: 'inst', inst: st.inst, title: SSSynth.INSTRUMENTS[st.inst].name, gain: st.level / 0.8 }, true); if (onlineSettings[j].url) session.adopt(j, { kind: 'link', url: onlineSettings[j].url, title: onlineSettings[j].title || onlineSettings[j].url, gain: onlineSettings[j].gain }, false); }
 

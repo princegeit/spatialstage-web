@@ -48,6 +48,11 @@ API, all under http://127.0.0.1:47800/v1 - JSON unless it says otherwise:
                                     a WebSocket: the page's sound in, its
                                     vocals, drums and bass out while it plays
                                     (live_separate.py)
+  POST   /piece?lead=&stems=&light=  body: a few seconds of 16-bit stereo at
+                                    44.1 kHz; its vocals, drums, bass, other
+                                    (those asked for) come back at once, for
+                                    a song that is separated while it plays
+                                    (quick_separate.py)
 <id> is "<key>-<model>", <key> being the page's SHA-256 (hex) of the file.
 
 Environment:
@@ -74,7 +79,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 from urllib.request import urlopen
 
-VERSION = "1.6.0"
+VERSION = "1.7.0"
 HOST = "127.0.0.1"
 PORT = int(os.environ.get("SPATIALSTAGE_HELPER_PORT", "47800"))
 APP_DIR = Path(__file__).resolve().parent
@@ -588,8 +593,8 @@ def model_downloaded(model):
 # ----------------------------------------------------------------- HTTP --
 
 # --------------------------------------- stems of a few seconds, at once --
-# For the web app's Decks (webapp/js/decklive.js): a song that was never split is separated while it plays, a few seconds
-# at a time (quick_separate.py). The networks run in this process, as those of Live separate do; they stay for a while.
+# For the web app (webapp/js/decklive.js): a song that was never split is separated while it plays, a few seconds at a time
+# (quick_separate.py), about three times as fast as it plays. The networks run in this process, as those of Live separate do.
 
 PIECE_STEMS = ("vocals", "drums", "bass", "other")
 PIECE_MAX = 44100 * 4 * 30              # half a minute of 16-bit stereo
@@ -603,7 +608,7 @@ def pieces():
         if piece_works is None:
             live_separate.load_numpy()
             import quick_separate
-            piece_works = quick_separate, quick_separate.Pieces(live_separate.model_dir(HOME), 3)
+            piece_works = quick_separate, quick_separate.Pieces(live_separate.model_dir(HOME), 3, True)
         return piece_works
 
 
@@ -703,7 +708,7 @@ class Handler(BaseHTTPRequestHandler):
                 "models": [{"id": k, "label": v["label"], "stems": v["stems"], "downloaded": model_downloaded(k)}
                            for k, v in MODELS.items()],
                 "defaultModel": DEFAULT_MODEL, "jobs": active, "songCount": len(list_songs()),
-                "features": ["parts", "led", "wled-scan", "online", "live", "piece"],
+                "features": ["parts", "led", "wled-scan", "online", "live", "piece", "quick"],
                 "parts": {"installed": drumsep["installed"], "modelDownloaded": (DRUM_MODEL_DIR / DRUM_MODEL).is_file()},
             })
         if segs == ["wled", "scan"]:
@@ -736,7 +741,7 @@ class Handler(BaseHTTPRequestHandler):
         self.fail(404, "not found")
 
     def post_piece(self, q):
-        """16-bit stereo at 44.1 kHz in, the wanted stems of it one after another out, without the first `lead` samples."""
+        """16-bit stereo at 44.1 kHz in, the wanted stems of it one after another out, without the first `lead` samples. light=1: quicker."""
         try:
             length, lead = int(self.headers.get("Content-Length", "")), int((q.get("lead") or ["0"])[0])
         except ValueError:
@@ -751,7 +756,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.fail(409, "live separation is not installed yet")
         try:
             code, works = pieces()
-            y = works.stems(code.from_pcm(body), lead, wanted)
+            y = works.stems(code.from_pcm(body), lead, wanted, q.get("light") == ["1"])
             body = b"".join(code.to_pcm(y[s]) for s in PIECE_STEMS if s in y)
         except Exception as e:                                                # noqa: BLE001
             return self.fail(500, f"the separator failed: {e}")

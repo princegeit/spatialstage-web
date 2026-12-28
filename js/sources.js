@@ -15,13 +15,14 @@
 //   io.dev(stem) -> { device, chan, error }      io.setDev(stem, { device, chan, gain, off })      off: open, but not heard
 //   io.sep() -> { on, source, file, device, state: off|starting|soon|on|bad, hears, error, say, failed: why it could not be turned on }      io.setSep(message)
 //   io.sepGain(stem, gain)           io.playing()      io.changed()
+//   io.needs()  optional: something else needs the processor now      io.rested()  optional: the separator was turned off, as nothing played it, though somebody had turned it on
 (function () {
   'use strict';
   const node = typeof module !== 'undefined' && module.exports, sameLive = (node ? require('./session.js') : window.SSSession).sameLive;
-  const REST_MS = 30000, FADED_MS = 400, INST_LEVEL = 0.8;
+  const REST_MS = 30000, LONG_MS = 5 * 60000, FADED_MS = 400, INST_LEVEL = 0.8;
 
   class Sources {
-    constructor(io) { this.io = io; this.held = {}; this.live = new Map(); this.sepQuiet = 0; this.mine = false; this.devs = {}; }
+    constructor(io) { this.io = io; this.held = {}; this.live = new Map(); this.idle = 0; this.mine = false; this.devs = {}; }
     lent(j) { const h = this.held[j]; return h ? { stem: h.stem, kind: h.kind, on: h.on } : null; }
     _of(stem, x) { return this.io.inputs.find((j) => this.held[j] && this.held[j].id === x.id) || null; }
     // An input stem for this source: the one it has; one that has just this link already; its own; one nobody sees; the one used longest ago.
@@ -37,7 +38,7 @@
 
     prepare(stem, x) {
       const io = this.io;
-      if (x.kind === 'live') { this.sepQuiet = 0; const s = io.sep(); if (!s.on) this.mine = true; if (!s.on || !sameLive(s, x)) io.setSep(Object.assign({ on: true, source: x.source }, x.source === 'file' && x.file ? { file: x.file } : {}, x.device ? { device: x.device } : {})); return; }
+      if (x.kind === 'live') { this.idle = Date.now(); const s = io.sep(); if (!s.on) this.mine = true; if (!s.on || !sameLive(s, x)) io.setSep(Object.assign({ on: true, source: x.source }, x.source === 'file' && x.file ? { file: x.file } : {}, x.device ? { device: x.device } : {})); return; }
       if (x.kind === 'dev') { const d = io.dev(stem); if (!d.device || (d.off && d.device !== x.device)) io.setDev(stem, { device: x.device, chan: x.pair, gain: x.gain, off: true }); return; }
       const j = this._lend(stem, x); if (j && x.kind === 'link') { const l = io.link(j); if (l.url !== x.url || (!l.ready && l.state !== 'fetching' && l.state !== 'converting')) io.fetch(j, x.url); }
     }
@@ -58,7 +59,7 @@
     _full() { return this.io.inputs.every((j) => (this.held[j] && this.held[j].on) || this._direct(j)); }
     play(stem, x, on) {
       const io = this.io;
-      if (x.kind === 'live') { const k = stem + x.id; if (on) { this.live.set(k, true); this.sepQuiet = 0; io.sepGain(stem, x.gain); } else { this.live.delete(k); if (!this.live.size) this.sepQuiet = Date.now(); } return; }
+      if (x.kind === 'live') { const k = stem + x.id; if (on) { this.live.set(k, true); io.sepGain(stem, x.gain); } else this.live.delete(k); return; }
       if (x.kind === 'dev') { const d = io.dev(stem); if (on) { delete this.devs[stem]; io.setDev(stem, { device: x.device, chan: x.pair, gain: x.gain, off: false }); } else if (d.device === x.device && (x.pair === undefined || d.chan === x.pair)) { io.setDev(stem, { off: true }); this.devs[stem] = x.device; } return; }
       const j = on ? this._lend(stem, x) : this._of(stem, x), h = j && this.held[j]; if (!h) return; h.on = !!on; h.at = Date.now();
       if (on) io.route(j, stem);
@@ -69,12 +70,12 @@
       const io = this.io; if (x.kind === 'live') return io.sepGain(stem, x.gain); if (x.kind === 'dev') return io.setDev(stem, { gain: x.gain });
       const j = this._of(stem, x); if (j) { if (x.kind === 'link') io.linkGain(j, x.gain); else io.instGain(j, x.gain * INST_LEVEL); }
     }
-    // What is not used any more: an input stem is its own again once the sound has faded; the separator, which is hard work, after a while;
-    // an input only when no song plays, as closing it makes a gap in the sound.
+    // What is not used any more: an input stem is its own again once the sound has faded; the separator, which is hard work, after a while, which is
+    // longer if somebody turned it on; an input only when no song plays, as closing it makes a gap in the sound.
     tick() {
       const io = this.io, now = Date.now();
       for (const j of io.inputs) { const h = this.held[j]; if (h && !h.on && !h.home && now - h.at > FADED_MS) { h.home = true; io.route(j, j); } else if (h && h.on) h.home = false; }
-      if (this.sepQuiet && now - this.sepQuiet > REST_MS) { this.sepQuiet = 0; if (io.sep().on && this.mine) io.setSep({ on: false }); this.mine = false; }
+      if (!io.sep().on || this.live.size) this.idle = 0; else if (!this.idle) this.idle = now; else if (now - this.idle > (this.mine || (io.needs && io.needs()) ? REST_MS : LONG_MS)) { this.idle = 0; io.setSep({ on: false }); if (!this.mine && io.rested) io.rested(); this.mine = false; }
       if (!io.playing()) for (const s in this.devs) { const d = io.dev(s); if (d.off && d.device === this.devs[s]) io.setDev(s, { device: '', off: false }); delete this.devs[s]; }
     }
     // The player lost what it had.

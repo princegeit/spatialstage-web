@@ -159,6 +159,7 @@ def make_models(full, out_dir):
     import onnx
     from onnx.utils import extract_model
     from onnxruntime.quantization import QuantType, quantize_dynamic
+    import quick_separate
     shutil.copyfile(full, Path(out_dir) / "full.onnx")      # extract_model goes by the file's extension
     full = str(Path(out_dir) / "full.onnx")
     inputs = [i.name for i in onnx.load(full).graph.input]
@@ -167,6 +168,7 @@ def make_models(full, out_dir):
         tmp = Path(out_dir) / f"{net}-float.onnx"
         extract_model(full, str(tmp), ["audio_chunk"] + states, [out] + ["next_" + s for s in states], check_model=False)
         quantize_dynamic(str(tmp), str(Path(out_dir) / f"{net}.part.onnx"), weight_type=QuantType.QInt8)
+        quick_separate.lay_out(tmp, net, Path(out_dir) / f"{net}-long.onnx")      # for songs that are known already, much quicker
         tmp.unlink()
     for net in NETS:
         (Path(out_dir) / f"{net}.part.onnx").replace(Path(out_dir) / f"{net}.onnx")

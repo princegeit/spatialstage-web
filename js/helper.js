@@ -99,11 +99,11 @@
     installLive: () => json('/live/install', { method: 'POST' }, 15000),
     get liveUrl() { return BASE.replace('http', 'ws') + '/live/stream'; },
 
-    // Helper 1.6+ ("piece"): stems of a few seconds of sound, for a song on the Decks that was never split (js/decklive.js).
-    // x: [L, R] at 44.1 kHz, of which the first `lead` samples only lead up to it.  -> { stem: [L, R] }
-    async piece([L, R], lead, stems) {
+    // Helper 1.7+ ("quick"; 1.6 could do it, but too slowly for a song that plays): stems of a few seconds of sound, for a song that was never split (js/decklive.js).
+    // x: [L, R] at 44.1 kHz, of which the first `lead` samples only lead up to it. light: quicker, but less well.  -> { stem: [L, R] }
+    async piece([L, R], lead, stems, light) {
       const n = L.length, pcm = new Int16Array(2 * n); for (let i = 0; i < n; i++) { pcm[2 * i] = Math.max(-32768, Math.min(32767, Math.round(L[i] * 32768))); pcm[2 * i + 1] = Math.max(-32768, Math.min(32767, Math.round(R[i] * 32768))); }
-      const r = await call('/piece?lead=' + lead + '&stems=' + stems.join(','), { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: pcm }, 60000);
+      const r = await call('/piece?lead=' + lead + '&stems=' + stems.join(',') + (light ? '&light=1' : ''), { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: pcm }, 60000);
       if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'the helper could not separate it');
       const b = new Int16Array(await r.arrayBuffer()), m = n - lead, out = {}; ['vocals', 'drums', 'bass', 'other'].filter((s) => stems.includes(s)).forEach((s, q) => { const l = new Float32Array(m), t = new Float32Array(m); for (let i = 0, j = 2 * m * q; i < m; i++, j += 2) { l[i] = b[j] / 32768; t[i] = b[j + 1] / 32768; } out[s] = [l, t]; });
       return out;

@@ -42,6 +42,8 @@
   // Live separate (js/live.js) plays four stems. While it does, a drum part used as a motion's source stands for
   // the drums, guitar and piano for Other (the rig: SEP_STANDS_IN in bridge/server.js).
   const SEP_STEMS = ['vocals', 'drums', 'bass', 'other'];
+  // A song that is separated while it plays (newOwn): its pieces overlap by so many samples; so many seconds of them are kept; so far ahead they are given to the browser.
+  const OWN_XF = 1024, OWN_KEEP_S = (navigator.deviceMemory || 8) > 4 ? 390 : 150, OWN_SOON_S = 12;
   const STANDS_IN = { guitar: 'other', piano: 'other', kick: 'drums', snare: 'drums', toms: 'drums', hihat: 'drums', ride: 'drums', crash: 'drums' };
 
   const wrap180 = (d) => ((d + 180) % 360 + 360) % 360 - 180;
@@ -85,6 +87,7 @@
       this.fxWanted = {};                  // stem -> { type, mix } (setEffect before the audio starts)
       this.fxKnob = {};                    // stem -> 0..1, the knob FxKnob turns
       this.band = {};                      // stem -> { on, lo, hi }: the band that moves (setBand)
+      this.ownKeep = OWN_KEEP_S;
       this.rest = {};                      // stem -> where the still part of a banded stem sits: front centre
       for (const s of stems) this.rest[s] = 0;
     }
@@ -952,13 +955,14 @@
     unhold() { if (!this.held) return; this.held = false; if (this.sources) { for (const s in this.sources) this.sources[s].loop = false; this._watchEnd(); } }
 
     // Stems the loaded song has audio for.
-    hasStem(stem) { return !!(this.song && this.song.buffers[stem]); }
+    hasStem(stem) { const song = this.song; return !!song && !!(song.buffers[stem] || (song.own && song.own.on && SEP_STEMS.includes(stem))); }
 
     // Put (or replace) one stem's audio in the loaded song, live: if the song
     // is playing, that stem carries on from the current position with the new
     // audio. Lasts until the song is loaded again.
     setStemAudio(stem, pair, sampleRate) {
       if (!this.song || !this.ctx) return false;
+      if (this.song.own) { this.ownOn(this.song.own, false); this.song.own = null; }
       const buf = this.ctx.createBuffer(2, pair[0].length, sampleRate);
       buf.copyToChannel(pair[0], 0); buf.copyToChannel(pair[1], 1);
       const song = this.song;
@@ -981,23 +985,27 @@
 
     envelopeOf(stem) {
       const song = this.song;
-      if (!song || !song.buffers[stem]) return null;
-      if (!song.envelopes[stem]) {
-        const buf = song.buffers[stem];
-        song.envelopes[stem] = computeEnvelope(buf.getChannelData(0), buf.getChannelData(1));
-      }
+      if (!this.hasStem(stem)) return null;
+      if (!song.envelopes[stem]) { const h = this._heard(song, stem); song.envelopes[stem] = computeEnvelope(h.L, h.R); }
       return song.envelopes[stem];
+    }
+
+    // The sound of one of its stems, to be analysed. Of a song that is being separated all of it stands in, until that is done.
+    _heard(song, stem) {
+      const own = song.own, mine = own && own.on && SEP_STEMS.includes(stem), buf = song.buffers[stem] || (mine && song.buffers.other);
+      if (!mine || !own.done) return { L: buf.getChannelData(0), R: buf.getChannelData(buf.numberOfChannels > 1 ? 1 : 0), rate: buf.sampleRate };
+      const n = Math.max(...own.parts.map((p) => p.at + p.n)), [L, R] = [0, 1].map((c) => { const y = new Float32Array(n); for (const p of own.parts) { const x = p.x[stem][c], { at } = p; for (let i = 0; i < x.length; i++) y[at + i] += x[i] / 32768; } return y; }); return { L, R, rate: own.rate };
     }
 
     // Follow / Sections curves (curves.js), same 0..1 table format and the
     // same lazy per-song cache as the envelope above.
     curveOf(stem, kind) {
       const song = this.song;
-      if (!song || !song.buffers[stem]) return null;
+      if (!this.hasStem(stem)) return null;
       const key = kind + ':' + stem;
       if (!song.curves[key]) {
-        const buf = song.buffers[stem], L = buf.getChannelData(0), R = buf.getChannelData(1);
-        song.curves[key] = kind === 'balance' ? SSCurves.balance(L, R) : SSCurves.sections(L, R, buf.sampleRate).curve;
+        const { L, R, rate } = this._heard(song, stem);
+        song.curves[key] = kind === 'balance' ? SSCurves.balance(L, R) : SSCurves.sections(L, R, rate).curve;
       }
       return song.curves[key];
     }
@@ -1019,13 +1027,12 @@
     async _analyseBeats(song, entry) {
       const pause = () => new Promise((r) => setTimeout(r, 0));
       try {
-        const names = this.stems.filter((s) => song.buffers[s]);
+        const own = song.own && song.own.on, apart = own && song.own.done, names = apart ? SEP_STEMS : this.stems.filter((s) => song.buffers[s]);
         if (!names.length) throw new Error('no stems loaded');
         const CH = 1 << 17, mono = new Float32Array(CH), onsets = [];
         for (let si = 0; si < names.length; si++) {
-          const buf = song.buffers[names[si]];
-          const L = buf.getChannelData(0), R = buf.numberOfChannels > 1 ? buf.getChannelData(1) : L;
-          const o = new SSBeats.OnsetEnvelope(buf.sampleRate);
+          const { L, R, rate } = this._heard(song, names[si]);
+          const o = new SSBeats.OnsetEnvelope(rate);
           for (let off = 0; off < L.length; off += CH) {
             const m = Math.min(CH, L.length - off);
             for (let i = 0; i < m; i++) mono[i] = (L[off + i] + R[off + i]) * 0.5;
@@ -1034,14 +1041,15 @@
               entry.progress = Math.round(100 * (si + off / L.length) / names.length);
               this._changed();
               await pause();
-              if (this.song !== song || song.beats !== entry) return;   // another song, or a stem was swapped
+              if (this.song !== song || (song.beats !== entry && song.renew !== entry)) return;   // another song, or a stem was swapped
             }
           }
           onsets.push(o);
           await pause();
         }
         entry.data = SSBeats.describeSong(onsets, names);
-        entry.status = 'ready';
+        if (own && !apart) for (const s of SEP_STEMS) entry.data.stems[s] = entry.data.stems[s] || entry.data.stems.other;
+        entry.status = 'ready'; if (song.renew === entry) { song.beats = entry; song.renew = null; }
       } catch (e) {
         entry.status = 'error'; entry.message = e.message || String(e);
       }
@@ -1351,9 +1359,9 @@
       return src;
     }
     _letGo(src, sec, from = 0) {
-      const t = Math.max(this.ctx.currentTime, from), g = src.fader.gain, v = g.value;
+      const t = Math.max(this.ctx.currentTime, from);
       src.onended = () => { src.disconnect(); src.fader.disconnect(); };
-      try { if (sec > 0) { g.cancelScheduledValues(t); g.setValueCurveAtTime(CURVE.map((_, i) => v * CURVE[CURVE.length - 1 - i]), t, sec); } src.stop(t + sec); } catch (e) { try { src.stop(); } catch (x) {} }
+      try { if (sec > 0) for (const { gain: g } of [src.fader, ...(src.more || [])]) { const v = g.value; g.cancelScheduledValues(t); g.setValueCurveAtTime(CURVE.map((_, i) => v * CURVE[CURVE.length - 1 - i]), t, sec); } src.stop(t + sec); } catch (e) { try { src.stop(); } catch (x) {} }
     }
     // A song's stems, all from `offset` at the time `when`.
     _startSources(song, when, offset, up = 0) {
@@ -1361,11 +1369,61 @@
       for (const s of this.stems) {
         const buf = song.buffers[s];
         if (!buf) continue;
-        const src = this._voice(buf, this.nodes[s].songIn, when, Math.max(0, Math.min(offset - base, buf.duration)), up);
+        const src = song.own && s === 'other' ? this._ownVoice(song, when, offset, up) : this._voice(buf, this.nodes[s].songIn, when, Math.max(0, Math.min(offset - base, buf.duration)), up);
         if (song.cut) src.stop(when + Math.max(0, song.cut - offset));
         sources[s] = src;
       }
       return sources;
+    }
+
+    /* A song that is not split, in four stems while it plays (js/decklive.js own; app.js "own"). All of it is in `other`. What is separated of it comes in
+       pieces, each going over into the next; where there is one, all of it is taken off the stem Other and the four stems play it instead: together they are the
+       same sound to the sample. A song has it as song.own (setOwn). on: the switch; done: the pieces are all of the song. They are kept as 16 bit. */
+    newOwn() { return { rate: 44100, parts: [], on: true, done: false }; }
+    // A piece, from sample `at` on: x { stem: [L, R] }; start, end: it is the start or the end of the song. What is left of the pieces if these are too many, as [[from, to]], else null.
+    addOwn(own, at, x, start, end) {
+      const n = x.other[0].length, p = { at, n, start, end, x: {} }, keep = this.ownKeep * 1.03 * own.rate;
+      for (const s of SEP_STEMS) p.x[s] = x[s].map((y) => { const o = new Int16Array(n); for (let i = 0; i < n; i++) { const v = y[i] * 32768 * (!start && i < OWN_XF ? i / OWN_XF : !end && i >= n - OWN_XF ? (n - i) / OWN_XF : 1); o[i] = v > 32767 ? 32767 : v < -32768 ? -32768 : Math.round(v); } return o; });
+      own.parts.push(p); const v = this._ownNow(own); if (v) v.play(p);
+      // The one farthest from where it plays goes, sooner if that is behind.
+      let have = own.parts.reduce((m, q) => m + q.n, 0), left = null; const here = (this.song && this.song.own === own ? this.position() : 0) * own.rate, far = (q) => (q.at > here ? q.at - here : 2 * (here - q.at));
+      while (have > keep) { const q = own.parts.reduce((a, b) => (far(b) > far(a) ? b : a)); own.parts.splice(own.parts.indexOf(q), 1); have -= q.n; own.done = false; left = own.parts.map((o) => [o.at, o.at + o.n]); }
+      return left;
+    }
+    _ownNow(own) { const v = this.sources && this.sources.other && this.sources.other.own; return v && (!own || v.own === own) ? v : null; }
+    // The song that plays has this from now on.
+    setOwn(own) {
+      const song = this.song; if (!song || song.own === own || !song.buffers.other) return; song.own = own; this._ownAnew(song);
+      const old = this.playing && !this.held && this.sources && this.sources.other; if (old) {
+        const grid = this._grid(song), at = Math.ceil((this.offset + this.ctx.currentTime + 0.1 - this.startedAt) * grid - 1e-6) / grid, when = this.startedAt + at - this.offset; old.onended = null; try { old.stop(when); } catch (e) {} this.sources.other = this._ownVoice(song, when, at, 0);
+        if (song.cut) this.sources.other.stop(this.startedAt + song.duration - this.offset); for (const s in this.sources) this.sources[s].onended = null; this._watchEnd();
+      }
+      this._changed();
+    }
+    ownOn(own, on) { if (own.on === on) return; own.on = on; const v = this._ownNow(own); if (v) v.turn(); if (this.song && this.song.own === own) { this._ownAnew(this.song); this._changed(); } }
+    ownDone(own) { own.done = true; if (this.song && this.song.own === own) this._ownAnew(this.song); }
+    // What was found of its stems counts no more; its beats do until they are found anew.
+    _ownAnew(song) { song.envelopes = {}; song.curves = {}; if (song.beats) { song.renew = { status: 'analysing', progress: 0, data: null, message: '' }; this._analyseBeats(song, song.renew); } }
+    // Its `other` from the second `at` on at the time `when`, with the pieces. mask: all of it, heard where there is none. A cover beside every piece takes it away to the same sample.
+    _ownVoice(song, when, at, up) {
+      const ctx = this.ctx, own = song.own, buf = song.buffers.other, mask = ctx.createGain(), hide = ctx.createGain(), zero = when - at, going = new Set(), seen = new Set(), bus = [], ends = []; let until = Infinity, left = null, ramp = { t: 0, from: 0, to: own.on ? 1 : 0 };
+      const src = this._voice(buf, mask, when, Math.max(0, Math.min(at - (song.base || 0), buf.duration)), up); mask.connect(this.nodes.other.songIn); hide.connect(mask.gain); hide.gain.value = own.on ? 1 : 0;
+      SEP_STEMS.forEach((s, k) => { const g = bus[k] = ctx.createGain(), f = ends[k] = ctx.createGain(); g.gain.value = own.on ? 1 : 0; g.connect(f); f.connect(this.nodes[s].songIn); if (up > 0) { f.gain.value = 0; f.gain.setValueCurveAtTime(CURVE, Math.max(when, ctx.currentTime), up); } });
+      const play = (p) => {
+        const t = zero + p.at / own.rate, late = Math.ceil(Math.max(0, Math.max(when, ctx.currentTime + 0.01) - t) * own.rate) / own.rate; if (seen.has(p) || t > ctx.currentTime + OWN_SOON_S || late >= p.n / own.rate - 0.005 || t + late >= until) return; seen.add(p);
+        const go = (b, to) => { const s = ctx.createBufferSource(); s.buffer = b; s.connect(to); s.onended = () => { going.delete(s); s.disconnect(); }; going.add(s); s.start(t + late, late); if (until < Infinity) s.stop(until); };
+        SEP_STEMS.forEach((s, k) => { const b = ctx.createBuffer(2, p.n, own.rate); p.x[s].forEach((x, c) => { const y = b.getChannelData(c); for (let i = 0; i < y.length; i++) y[i] = x[i] / 32768; }); go(b, bus[k]); }); go(this._ownCover(p, own.rate), hide);
+      };
+      const stop = src.stop.bind(src); src.stop = (t = 0) => { stop(t); until = t; for (const s of going) try { s.stop(t); } catch (e) {} clearTimeout(left); left = setTimeout(() => { for (const n of [mask, hide, ...bus, ...ends]) n.disconnect(); }, Math.max(0, t - ctx.currentTime) * 1000 + 200); };
+      const pump = () => { for (const p of own.parts) play(p); }; src.more = ends;
+      src.own = { own, play, pump, turn: () => { const t = ctx.currentTime + 0.03, r = ramp, v = r.from + (r.to - r.from) * Math.max(0, Math.min(1, (t - r.t) / 0.09)); ramp = { t, from: v, to: own.on ? 1 : 0 }; for (const { gain: g } of [hide, ...bus]) { g.cancelScheduledValues(t); g.linearRampToValueAtTime(v, t); g.linearRampToValueAtTime(ramp.to, t + 0.09); } } };      // (all of them from the same moment on, a little ahead)
+      pump(); if (!this.ownTimer) this.ownTimer = setInterval(() => { const v = this._ownNow(); if (v) v.pump(); }, 1000);
+      return src;
+    }
+    _ownCover({ n, start, end }, rate) {
+      const all = this.covers || (this.covers = new Map()), key = [n, start, end].join(); let b = all.get(key); if (b) return b;
+      b = this.ctx.createBuffer(1, n, rate); const y = b.getChannelData(0).fill(-1); if (!start) for (let i = 0; i < OWN_XF; i++) y[i] = -i / OWN_XF; if (!end) for (let i = n - OWN_XF; i < n; i++) y[i] = -(n - i) / OWN_XF;
+      all.set(key, b); if (all.size > 12) all.delete(all.keys().next().value); return b;
     }
 
     play() {
@@ -1373,18 +1431,21 @@
       // On a whole sample, so a queued song meets this one's last sample exactly.
       const sr = this.ctx.sampleRate, when = Math.ceil((this.ctx.currentTime + 0.05) * sr) / sr, up = this._under ? this._under * 0.35 : this.offset > 0 ? 0.08 : 0;
       this._under = 0;
-      this.offset = Math.round(this.offset * sr) / sr;
+      const grid = this._grid(this.song); this.offset = Math.round(this.offset * grid) / grid;
       this._run(this._startSources(this.song, when, this.offset, up), when);
       if (this.held) for (const s in this.sources) { this.sources[s].onended = null; this.sources[s].loop = true; }
       this._armNext();
       this._changed();
     }
 
+    // Places in a song that are a whole sample of its own and of the browser's, where the two run at different rates: so many a second. (A sound can only begin at a whole one of its own.)
+    _grid(song) { const sr = this.ctx.sampleRate, one = Object.values(song.buffers)[0]; let a = sr, b = one ? Math.round(one.sampleRate) : sr; while (b) [a, b] = [b, a % b]; return a < 100 ? sr : a; }
+
     /* What a slot plays along with the song (js/session.js; the rig's 360+v / 370+v / 380+v): a sound as long as the song, by a
        player of that name on the stem `to`, wherever the song is. It belongs to the song it was made for. What the player had before
        goes on until the new one is there. '@sep': into the separator.
        buffer: an AudioBuffer, or one that is still being made (js/decklive.js): { rate, length, parts: [{ at, buffer }] }, filled by addPart;
-       its parts overlap a little and are added up. */
+       its parts overlap a little and are added up. Or { buffer, shift }: a sound that begins `shift` seconds into the song (or before it). */
     setLayer(name, buffer, sec = FADE.join, to = null) {
       const was = this.layers[name]; if (!was && !buffer) return;
       let l = was;
@@ -1414,8 +1475,8 @@
       if (!l.buffer || l.song !== this.song) return;
       const t = Math.max(this.startedAt, this.ctx.currentTime + 0.03), at = this.offset + (t - this.startedAt) + l.early;
       if (l.buffer.parts) return this._startParts(l, t, at, up);
-      if (at >= l.buffer.duration) return;
-      l.src = this._voice(l.buffer, l.gain, t, at, up);
+      const buf = l.buffer.buffer || l.buffer, in_ = at - (l.buffer.shift || 0); if (in_ >= buf.duration) return;
+      l.src = this._voice(buf, l.gain, t + Math.max(0, -in_), Math.max(0, in_), in_ < 0 ? 0 : up);
     }
     _stopLayer(l, sec = 0) { if (l.src) { this._letGo(l.src, sec); l.src = null; } }
 

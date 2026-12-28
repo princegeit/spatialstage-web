@@ -4,14 +4,17 @@
 //   const n = new Notes(rate, start);  n.push(stem 0..5, mono, from, len) ...;  n.done()   -> what info.notes holds:
 //        c   for the voice, the bass and the rest: twelve characters a bar, how much of each note (C, C#, ...) is in it
 //        g   for each stem: sixteen numbers, where in the bar its sounds start
-//   match(base, guest, stems, { avoid, from, soon, at, r, f })   infos in; soon: from bar `from` on, as somebody asked for it;
-//        at: this move and no other; r, f: djmash.js nearest()
-//        -> { move, cells, tune, score, parts: { notes, chords, form, rhythm, tempo }, entry }
+//   match(base, guest, stems, { avoid, from, soon, at, by, r, f })   infos in; soon: from bar `from` on, as somebody asked for it;
+//        at: this move and no other; by: this tune and no other; r, f: djmash.js nearest()
+//        -> { move, cells, runs, tune, score, parts: { notes, chords, form, rhythm, tempo }, entry }
 //        move   the bar of the base the guest's first bar goes on       tune    semitones to move the guest by (-2..2)
 //        cells  the bars it is heard in, one character a bar            entry   the guest's bar it comes in with
+//        runs   the same as [[from, bars], ...], without bars at either end in which it is silent
 //        score, parts   0..1: how well it goes; a part that cannot be told is null
-//   rank(base, guests, near, stems)   stems: only for these. guests: [{ name, info }] -> { name: { vocals: {score, tune, stems, parts, loose, change, at}, other, drums, bass, guitar, piano } }
-//        at: the bars at which it would come in
+//   rank(base, guests, near, stems)   stems: only for these. guests: [{ name, info }] -> { name: { vocals: {score, tune, stems, parts, loose, change, at, move, runs, f, a, z, P, edge}, other, drums, bass, guitar, piano } }
+//        each of them alone, as a slot plays it. at: the bars at which it would come in; move, runs: where exactly; f: how many of
+//        its bars one of the base's takes; a, z: sounds(); P, edge: its beat, if that is steady
+//   sounds(info, stems)   -> { a, z, on }: which of the song's own bars have something of these stems, one character each, the first and the one after the last
 //   camelot(key)   -> '8A': the DJ's number for a key. The same, a neighbour or the other letter go together.
 //
 // Notes: in each bar the guest's notes beside what is still heard of the base (its own such stems are silent meanwhile):
@@ -93,18 +96,19 @@
   // Which bars have something to hear, of what these stems do at their loudest.
   function heard(loud) { const top = [...loud].sort((a, b) => b - a)[Math.floor(loud.length * 0.05)] || 0; return Float32Array.from(loud, (v) => (top > 3e-4 && v > top * W.faint ? 1 : 0)); }
   const some = (info, stems) => { const l = new Float32Array(info.n); for (let b = 0; b < info.n; b++) { let e = 0; for (const s of stems) e += info.loud[s][b] ** 2; l[b] = Math.sqrt(e); } return l; };
+  function sounds(info, stems) { const on = heard(some(info, stems.map((s) => NAMES.indexOf(s)).filter((i) => i >= 0))); return { a: Math.max(0, on.indexOf(1)), z: on.lastIndexOf(1) + 1 || info.n, on: Array.from(on).join('') }; }
   // A song with only these stems.
   const only = (info, has) => ({ n: info.n, loud: info.loud.map((l, s) => (has(s) ? l : l.map(() => 0))), notes: info.notes });
   const clamp = (v, lo = 0, hi = 1) => Math.max(lo, Math.min(hi, v));
 
-  function match(base, guest, stems, { avoid = '', from = 0, soon = false, at = null, r = 1, f = 1 } = {}) {
+  function match(base, guest, stems, { avoid = '', from = 0, soon = false, at = null, by: tune = null, r = 1, f = 1 } = {}) {
     const idx = stems.map((s) => NAMES.indexOf(s)).filter((i) => i >= 0), mine = (s) => idx.includes(s), tonal = idx.some((s) => s !== 1), n = base.n;
     const drums = heard(some(base, [1])), voice = heard(some(base, [0])), own = base.facts.stems[0] >= 0.12, sings = mine(0);
     const G = rebar(level(bed(guest, (s) => mine(s) && s !== 1).v), guest.n, f, 12), B = level(bed(base, (s) => !mine(s) && s !== 1).v), GC = moving(G), BC = moving(B), m = G.length / 12;
     const on = rebar(heard(some(guest, idx)), guest.n, f, 1).map((v) => (v >= 0.5 ? 1 : 0)), gt = rebar(turns(only(guest, mine)), guest.n, f, 1), bt = turns(only(base, (s) => !mine(s)));
     const worth = (b) => (drums[b] ? 1 : 0.2) * (sings && own && voice[b] ? 0.25 : 1) * (avoid[b] === '1' ? 0.3 : 1);
     // How the notes go together at this place, each of the five pitches at once: sums over the heard bars from a to z.
-    const TUNES = tonal ? [0, -1, 1, -2, 2] : [0], notes = (move, by, b, C = false) => { let d = 0; const g = 12 * (b - move), h = 12 * b, X = C ? GC : G, Y = C ? BC : B; for (let p = 0; p < 12; p++) d += X[g + p] * Y[h + (p + by + 12) % 12]; return d; };
+    const TUNES = !tonal ? [0] : tune === null ? [0, -1, 1, -2, 2] : [tune], notes = (move, by, b, C = false) => { let d = 0; const g = 12 * (b - move), h = 12 * b, X = C ? GC : G, Y = C ? BC : B; for (let p = 0; p < 12; p++) d += X[g + p] * Y[h + (p + by + 12) % 12]; return d; };
     const look = (move, a, z, w) => {
       a = Math.max(0, move, a); z = Math.min(n, move + m, z); let c = 0, all = 0, F = 0, FW = 0; const bars = [];
       for (let b = a; b < z; b++) { const j = b - move; if (on[j]) { const x = w(b); all++; if (x) { c += x; bars.push([b, x]); } } if (gt[j] > 0.3 && b > 0 && b < n - 1) { FW += gt[j]; F += gt[j] * Math.max(bt[b - 1], bt[b], bt[b + 1]); } }
@@ -134,31 +138,34 @@
       }
       if (!cells.includes('1')) for (const x of parts.filter((q) => q.good > 0).sort((a, b) => b.good - a.good).slice(0, 2)) cells.fill('1', x.p, x.end);
     }
+    const runs = []; for (const q of cells.join('').matchAll(/1+/g)) { let a = q.index, z = a + q[0].length; while (a < z && !on[a - move]) a++; while (z > a && !on[z - 1 - move]) z--; if (z > a) runs.push([a, z - a]); }
     const beat = (info, has) => { const o = new Float32Array(16); for (let s = 0; s < 6; s++) if (has(s)) for (let q = 0; q < 16; q++) o[q] += info.notes.g[s][q] * info.facts.stems[s]; return o; };
     const rhythm = f === 1 ? alike(beat(base, (s) => !mine(s)), beat(guest, mine)) : null, change = Math.abs(Math.log(r)), sung = tonal && best.c > 0;
     const tempo = clamp(1 - 3.3 * change) * (f === 1 ? 1 : 0.85), raw = (tonal ? best.h + best.k : 0.3) + W.what * best.form + W.rhythm * (rhythm || 0);
     const pct = (v) => Math.round(100 * clamp(v)) / 100;
-    return { move, cells: cells.join(''), tune: best.tune, raw, score: pct((0.1 + 0.9 * clamp((raw - LOW) / (HIGH - LOW))) * tempo * Math.min(1, 0.4 + best.c / 40)), entry: first,
+    return { move, cells: cells.join(''), runs, tune: best.tune, raw, score: pct((0.1 + 0.9 * clamp((raw - LOW) / (HIGH - LOW))) * tempo * Math.min(1, 0.4 + best.c / 40)), entry: first,
       parts: { notes: sung ? pct((best.h + 0.1) / 0.8) : null, chords: sung ? pct((best.k + 0.1) / 0.6) : null, form: pct(best.form), rhythm: rhythm === null ? null : pct(rhythm), tempo: pct(tempo) } };
   }
   // Measured: two songs picked at random are half way, parts of one and the same song at the top.
   const LOW = 0.35, HIGH = 0.95;
 
   // What each song of a library could bring to this one. near(beat, beat) -> { r, f }
-  const KINDS = [['vocals'], ['other', 'guitar', 'piano'], ['drums'], ['bass'], ['guitar'], ['piano']];
-  const comes = (cells) => { const l = []; for (const m of cells.matchAll(/1+/g)) l.push(m.index); return l.slice(0, 8); };
+  const ends = (info, kind) => { const { a, z } = sounds(info, [kind]); return { a, z }; };
   function rank(base, guests, near, stems) {
     const out = {};
     for (const { name, info } of guests) {
       const to = near(base.beat, info.beat), got = out[name] = {};
-      for (const kind of KINDS) { if (stems && !stems.includes(kind[0])) continue; const have = kind.filter((s) => info.facts.stems[NAMES.indexOf(s)] >= 0.15); if (!have.length || have[0] !== kind[0] || info.facts.stems[NAMES.indexOf(kind[0])] < 0.2) continue;
-        const { score, tune, parts, cells } = match(base, info, have, to); if (cells.includes('1')) got[kind[0]] = { score, tune, stems: have, parts, loose: !!(base.beat.at || info.beat.at), change: Math.round(1e4 * (to.r - 1)) / 1e4, at: comes(cells) }; }
+      for (const kind of NAMES) {
+        if ((stems && !stems.includes(kind)) || info.facts.stems[NAMES.indexOf(kind)] < (kind === 'guitar' || kind === 'piano' ? 0.12 : 0.2)) continue;
+        const { score, tune, parts, move, runs } = match(base, info, [kind], to), b = info.beat; if (!runs.length) continue;
+        got[kind] = { score, tune, stems: [kind], parts, loose: !!(base.beat.at || b.at), change: Math.round(1e4 * (to.r - 1)) / 1e4, at: runs.slice(0, 8).map((q) => q[0]), move, runs, f: to.f, ...ends(info, kind), ...(b.at ? {} : { P: b.P, edge: b.edge }) };
+      }
     }
     return out;
   }
   // 8A = A minor, 8B = C major; one further is a fifth up.
   const camelot = (k) => (k && k.confidence >= 0.1 ? ((7 * (k.root + (k.minor ? 3 : 0)) + 7) % 12 + 1) + (k.minor ? 'A' : 'B') : null);
 
-  const api = { Notes, match, rank, camelot, bed, level, turns, W, GROUP, PHRASE };
+  const api = { Notes, match, rank, sounds, camelot, bed, level, turns, W, GROUP, PHRASE };
   if (node) module.exports = api; else root.SSDJMatch = api;
 })();

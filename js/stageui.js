@@ -197,7 +197,7 @@
 
     // What a stem plays, in words: { what, how, kind: 'song' | 'other' | 'none', quiet, warn }
     const HOW = { live: 'taken apart live', inst: 'instrument', dev: 'live input', link: 'online audio' };
-    const plays = (v, s) => { const t = v && v.stems[s]; return (t && t.slots.find((x) => x && x.id === t.cur)) || null; };
+    const plays = (v, s) => { const t = v && v.stems[s]; return (t && (t.slots.find((x) => x && x.id === t.cur) || t.left)) || null; };
     function heard(s) {
       const n = host.now(), v = host.session(), t = v && v.stems[s], x = plays(v, s), isIn = host.isInput(s), why = host.absent(s), base = PARTS.has(s) ? 'drums' : s, up = UNDER[s], u = up && plays(v, up), { short, brief } = window.SSSessionUI; let what = '', few = '', how = '', kind = 'none', quiet = false, warn = false;      // few: the same in few words
       if (x && x.kind !== 'song') {
