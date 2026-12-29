@@ -490,9 +490,44 @@
             u.in.disconnect(shaper); shaper.disconnect(); shaper = s2;
           }
         };
+      } else if (key === 'djfilter') {
+        const lp = ctx.createBiquadFilter(), hp = ctx.createBiquadFilter(); lp.type = 'lowpass'; hp.type = 'highpass'; lp.Q.value = hp.Q.value = 0.707; lp.frequency.value = 20000; hp.frequency.value = 20;
+        u.in.connect(lp); lp.connect(hp); hp.connect(u.wet);
+        apply = (p, t, im) => { ramp(lp.frequency, p.lp, t, im); ramp(hp.frequency, p.hp, t, im); };
+      } else if (key === 'pingpong') {
+        const both = gain(0.5), merge = ctx.createChannelMerger(2), left = ctx.createDelay(1), right = ctx.createDelay(1), over = gain(0.3), back = gain(0.3);
+        both.channelCount = 1; both.channelCountMode = 'explicit'; left.delayTime.value = right.delayTime.value = SSEffects.ECHO_S;
+        u.in.connect(both); both.connect(left); left.connect(over); over.connect(right); right.connect(back); back.connect(left);
+        left.connect(merge, 0, 0); right.connect(merge, 0, 1); merge.connect(u.wet);
+        apply = (p, t, im) => { ramp(over.gain, p.feedback, t, im); ramp(back.gain, p.feedback, t, im); };
+      } else if (key === 'tremolo') {
+        // A sine clipped into a soft square, between silent and full.
+        const lfo = ctx.createOscillator(), square = ctx.createWaveShaper(), half = gain(0.5), chop = gain(0.5);
+        square.curve = Float32Array.from({ length: 1025 }, (_, i) => Math.max(-1, Math.min(1, 3 * (i / 512 - 1))));
+        lfo.connect(square); square.connect(half); half.connect(chop.gain); u.in.connect(chop); chop.connect(u.wet); lfo.start(); u.extra.push(lfo);
+        apply = (p, t, im) => ramp(lfo.frequency, p.freq, t, im);
+      } else if (key === 'ring') {
+        const osc = ctx.createOscillator(), mod = gain(0);
+        osc.connect(mod.gain); u.in.connect(mod); mod.connect(u.wet); osc.start(); u.extra.push(osc);
+        apply = (p, t, im) => ramp(osc.frequency, p.freq, t, im);
+      } else if (key === 'pitch') {
+        // Two readers half a turn apart run through the last 50 ms, each faded out where it jumps back.
+        const W = SSEffects.PITCH_S, n = Math.round(ctx.sampleRate), loop = (f) => { const b = ctx.createBuffer(1, n, ctx.sampleRate), y = b.getChannelData(0); for (let i = 0; i < n; i++) y[i] = f(i / n); return b; };
+        const saw = loop((x) => x), win = loop((x) => Math.sin(Math.PI * x)), t0 = ctx.currentTime + 0.01, turns = [], reads = [];
+        for (const at of [0, 0.5]) {
+          const d = ctx.createDelay(W + 0.01), amp = gain(0), depth = gain(0);
+          for (const [buf, to] of [[saw, depth], [win, amp.gain]]) { const s = ctx.createBufferSource(); s.buffer = buf; s.loop = true; s.playbackRate.value = 0; s.connect(to); s.start(t0, at); turns.push(s); u.extra.push(s); }
+          depth.connect(d.delayTime); u.in.connect(d); d.connect(amp); amp.connect(u.wet); reads.push({ d, depth });
+        }
+        apply = (p, t) => {
+          const when = Math.max(t, t0);
+          for (const s of turns) s.playbackRate.setValueAtTime(Math.abs(p.hz), when);
+          for (const r of reads) { r.depth.gain.setValueAtTime(p.hz < 0 ? -W : W, when); r.d.delayTime.setValueAtTime(p.hz < 0 ? W + 0.001 : 0.001, when); }
+        };
       }
       u.set = (p, t, immediate) => {
         ramp(u.dry.gain, p.dry, t, immediate);
+        ramp(u.wet.gain, p.wet, t, immediate);
         ramp(u.wet.gain, p.wet, t, immediate);
         apply(p, t, immediate);
       };

@@ -25,6 +25,11 @@
     { id: 7, key: 'highpass', name: 'High-pass', knob: 'opens the filter, 20 Hz up to 5 kHz' },
     { id: 8, key: 'drive', name: 'Drive', knob: 'how hard the stem is overdriven' },
     { id: 9, key: 'crush', name: 'Bit crush', knob: 'bits, 16 down to 3' },
+    { id: 10, key: 'djfilter', name: 'DJ filter', knob: 'halfway is open; towards the front only the lows, towards the back only the highs' },
+    { id: 11, key: 'pingpong', name: 'Ping-pong', knob: 'echoes from left to right: how loud and how long' },
+    { id: 12, key: 'tremolo', name: 'Tremolo', knob: 'how fast it is chopped, 1 to 16 times a second' },
+    { id: 13, key: 'ring', name: 'Ring mod', knob: 'the metallic tone, 40 to 1200 Hz' },
+    { id: 14, key: 'pitch', name: 'Pitch', knob: 'halfway is unchanged; down to an octave lower at the front, up to one higher at the back' },
   ];
   const COUNT = LIST.length;
 
@@ -93,7 +98,7 @@
   // What the knob (0..1) and the mix do to each effect: the numbers both rigs use. Every effect
   // plays dry * the stem + wet * the effect's output. pd/spatial/generate_effects.py has the same
   // formulas, written as Pd objects.
-  const ECHO_S = 0.33, CHORUS_MS = 18, CHORUS_HZ = 0.9;
+  const ECHO_S = 0.33, CHORUS_MS = 18, CHORUS_HZ = 0.9, PITCH_S = 0.05;      // PITCH_S: the piece the pitch shifter reads round in
   const params = {
     reverb: (k, mix) => ({ wet: k * mix, dry: 1 - 0.5 * k * mix }),
     echo: (k, mix) => ({ wet: k * mix, dry: 1, feedback: 0.2 + 0.55 * k }),
@@ -104,9 +109,15 @@
     highpass: (k, mix) => ({ freq: 20 * Math.pow(5000 / 20, k), wet: mix, dry: 1 - mix }),
     drive: (k, mix) => { const g = 1 + 29 * k; return { pre: g, post: 1 / Math.sqrt(g), wet: mix, dry: 1 - mix }; },
     crush: (k, mix) => ({ bits: 16 - 13 * k, wet: mix, dry: 1 - mix }),
+    djfilter: (k, mix) => ({ lp: k < 0.5 ? 20000 * Math.pow(150 / 20000, (0.5 - k) * 2) : 20000, hp: k > 0.5 ? 20 * Math.pow(200, (k - 0.5) * 2) : 20, wet: mix, dry: 1 - mix }),
+    pingpong: (k, mix) => ({ wet: k * mix, dry: 1, feedback: 0.3 + 0.5 * k }),
+    tremolo: (k, mix) => ({ freq: Math.pow(16, k), wet: mix, dry: 1 - mix }),
+    ring: (k, mix) => ({ freq: 40 * Math.pow(30, k), wet: mix, dry: 1 - mix }),
+    // hz: how often the piece is read round; negative: upwards. Unchanged, the stem itself plays.
+    pitch: (k, mix) => { const semis = Math.round((k - 0.5) * 24), wet = semis ? mix : 0; return { semis, hz: (1 - Math.pow(2, semis / 12)) / PITCH_S, wet, dry: 1 - wet }; },
   };
 
-  const api = { LIST, COUNT, BAND_DEFAULTS, BAND_STAGE, BAND_PRESETS, BAND_MIN, BAND_MAX, bandStages, knobOf, angleFor, defaults, clean, normalise, isOn, params, ECHO_S, CHORUS_MS, CHORUS_HZ };
+  const api = { LIST, COUNT, BAND_DEFAULTS, BAND_STAGE, BAND_PRESETS, BAND_MIN, BAND_MAX, bandStages, knobOf, angleFor, defaults, clean, normalise, isOn, params, ECHO_S, CHORUS_MS, CHORUS_HZ, PITCH_S };
   if (typeof window !== 'undefined') window.SSEffects = api;
   if (typeof module !== 'undefined') module.exports = api;
 })();
