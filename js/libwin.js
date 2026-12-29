@@ -49,10 +49,10 @@
   const FIT = [['', ''], ['t', 'Title', 'title'], ['f', 'Fit', 'fit'], ['x', 'Why'], ['b', 'BPM', 'bpm'], ['k', 'Key', 'key'], ['x', 'Try'], ['', '']];
 
   const CSS = `
-  .lw { position: fixed; inset: 16px; z-index: 50; display: flex; flex-direction: column; overflow: hidden; background: #161619; color: #ddd; border: 1px solid #3a3a40; border-radius: 14px; box-shadow: 0 24px 80px #000d; font-size: .8rem; }
+  .lw { position: fixed; left: 16px; top: 16px; width: min(1100px, calc(100vw - 32px)); height: min(700px, calc(100vh - 32px)); min-width: min(860px, calc(100vw - 32px)); min-height: min(360px, calc(100vh - 32px)); max-width: 100vw; max-height: 100vh; box-sizing: border-box; resize: both; z-index: 50; display: flex; flex-direction: column; overflow: hidden; background: #161619; color: #ddd; border: 1px solid #3a3a40; border-radius: 14px; box-shadow: 0 24px 80px #000d; font-size: .8rem; }
   .lw[hidden] { display: none; } .lw:focus { outline: none; } body.ss-carry .lw { opacity: .06; pointer-events: none; transition: opacity .15s; }
   .lw button { font: inherit; color: inherit; cursor: pointer; } .lw select, .lw input { font: inherit; color: #eee; background: #0d0d0f; border: 1px solid rgba(255,255,255,.18); border-radius: 8px; }
-  .lw-top { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-bottom: 1px solid #2a2a2f; } .lw-top h2 { margin: 0; font-size: .95rem; } .lw-top .n { color: #8a8a91; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .lw-top { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-bottom: 1px solid #2a2a2f; cursor: move; touch-action: none; user-select: none; -webkit-user-select: none; } .lw-top h2 { margin: 0; font-size: .95rem; } .lw-top .n { color: #8a8a91; white-space: nowrap; font-variant-numeric: tabular-nums; }
   .lw-top input { flex: 1; min-width: 0; max-width: 560px; height: 34px; padding: 0 10px; } .lw-top select { height: 34px; padding: 0 6px; } .lw-top .lw-x { margin-left: auto; width: 36px; height: 34px; background: #222226; border: 1px solid rgba(255,255,255,.18); border-radius: 8px; }
   .lw-main { flex: 1; min-height: 0; display: flex; }
   .lw-side { flex: none; width: 232px; min-height: 0; display: flex; flex-direction: column; gap: 3px; padding: 8px; border-right: 1px solid #2a2a2f; }
@@ -75,7 +75,7 @@
   .lw-foot { padding: 6px 12px; border-top: 1px solid #2a2a2f; color: #8a8a91; font-size: .7rem; }
   .lw-top select.lw-sort { display: none; }
   @media (max-width: 760px) {
-    .lw { inset: 0; border-radius: 0; } .lw-top { gap: 6px; padding: 8px; } .lw-top h2, .lw-top .n { display: none; } .lw-top select.lw-sort { display: block; }
+    .lw { left: 0 !important; top: 0 !important; width: 100% !important; height: 100% !important; min-width: 0; resize: none; border-radius: 0; } .lw-top { cursor: default; } .lw-top { gap: 6px; padding: 8px; } .lw-top h2, .lw-top .n { display: none; } .lw-top select.lw-sort { display: block; }
     .lw-main { flex-direction: column; } .lw-side { width: auto; flex-direction: row; flex-wrap: wrap; border-right: 0; border-bottom: 1px solid #2a2a2f; padding: 6px; }
     .lw-view { width: auto; flex: 1 1 auto; padding: 6px; } .lw-view i { display: none; } .lw-by { flex: 1 1 100%; margin: 2px 0; padding-top: 6px; }
     .lw-values { flex: 1 1 100%; flex-direction: row; gap: 4px; overflow-x: auto; overflow-y: hidden; } .lw-values .lw-val { width: auto; flex: none; border: 1px solid #2a2a2f; } .lw-values .lw-val span { flex: none; max-width: 180px; }
@@ -112,6 +112,7 @@
       this.rowsEl.addEventListener('pointerover', (e) => { if (e.pointerType !== 'mouse') return; const r = e.target.closest('.lw-row'); if (r === this.overRow) return; this.overRow = r; clearTimeout(this.resting); if (unsplit(r)) this.resting = setTimeout(() => this.host.rest(r._src.name), 350); });
       this.rowsEl.addEventListener('pointerleave', () => { this.overRow = null; clearTimeout(this.resting); });
       this.rowsEl.addEventListener('pointerdown', (e) => { const r = e.target.closest('.lw-row'); if (unsplit(r)) this.host.rest(r._src.name); });
+      this._movable(top);
       for (const t of ['keyup', 'keypress']) w.addEventListener(t, (e) => { if (e.target.matches('input, select')) e.stopPropagation(); });
       w.addEventListener('keydown', (e) => {
         if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); this.close(); return; }
@@ -122,15 +123,39 @@
       });
     }
     shown() { return !this.el.hidden; }
+    // The window is moved by its top bar and sized by its lower right corner; a double click on the bar fills the screen and back.
+    // Where it was stays. On a narrow screen it is the whole screen (CSS), and none of this shows.
+    _movable(top) {
+      const w = this.el; this.spot = pref('spot', null); this.full = false;
+      const free = () => this.shown() && !this.full && !matchMedia('(max-width: 760px)').matches;
+      const stay = () => { if (!free()) return; const r = w.getBoundingClientRect(); this.spot = { x: r.left, y: r.top, w: r.width, h: r.height }; keep('spot', this.spot); };
+      top.addEventListener('pointerdown', (e) => {
+        if (e.button || e.target.closest('input, select, button') || !free()) return;
+        const r = w.getBoundingClientRect(), dx = e.clientX - r.left, dy = e.clientY - r.top; top.setPointerCapture(e.pointerId);
+        const move = (m) => { w.style.left = Math.max(0, Math.min(innerWidth - r.width, m.clientX - dx)) + 'px'; w.style.top = Math.max(0, Math.min(innerHeight - r.height, m.clientY - dy)) + 'px'; };
+        const end = () => { top.removeEventListener('pointermove', move); top.removeEventListener('pointerup', end); top.removeEventListener('pointercancel', end); stay(); };
+        top.addEventListener('pointermove', move); top.addEventListener('pointerup', end); top.addEventListener('pointercancel', end);
+      });
+      top.addEventListener('dblclick', (e) => { if (e.target.closest('input, select, button') || matchMedia('(max-width: 760px)').matches) return; this.full = !this.full; this._place(); });
+      new ResizeObserver(() => { if (w.style.width || w.style.height) stay(); }).observe(w);      // sized by the corner
+      window.addEventListener('resize', () => { if (this.shown()) this._place(); });
+    }
+    _place() {
+      const w = this.el, s = w.style; s.left = s.top = s.width = s.height = '';
+      if (this.full) { s.left = s.top = '8px'; s.width = 'calc(100vw - 16px)'; s.height = 'calc(100vh - 16px)'; return; }
+      const p = this.spot; if (p) { s.width = Math.min(p.w, innerWidth) + 'px'; s.height = Math.min(p.h, innerHeight) + 'px'; }
+      const r = w.getBoundingClientRect(), x = p ? p.x : (innerWidth - r.width) / 2, y = p ? p.y : (innerHeight - r.height) / 2;
+      s.left = Math.max(0, Math.min(innerWidth - r.width, x)) + 'px'; s.top = Math.max(0, Math.min(innerHeight - r.height, y)) + 'px';
+    }
     open(view, q) {
       if (view) this._view(view, true);
       if (q !== undefined) { this.find.value = q; this.q = q.trim().toLowerCase(); }
-      if (!this.shown()) { this.back = document.activeElement; this.el.hidden = false; if (matchMedia('(pointer: fine)').matches) this.find.focus(); else this.el.focus(); }
+      if (!this.shown()) { this.back = document.activeElement; this.el.hidden = false; this._place(); if (matchMedia('(pointer: fine)').matches) this.find.focus(); else this.el.focus(); }
       this.now = this.host.now().name || ''; this._paint(); this._load();
     }
     close() { if (!this.shown()) return; this.el.hidden = true; clearTimeout(this.resting); clearTimeout(this.again); if (this.back && this.back.focus) this.back.focus({ preventScroll: true }); }
     // What goes with this song.
-    like(src) { this.ref = src.name; this.view = 'fit'; this.fitSort = { key: 'fit', dir: -1 }; this.cur = -1; this.scroll.scrollTop = 0; if (!this.shown()) { this.back = document.activeElement; this.el.hidden = false; } if (!this.rows.length) this._load(); else this._fit(); }
+    like(src) { this.ref = src.name; this.view = 'fit'; this.fitSort = { key: 'fit', dir: -1 }; this.cur = -1; this.scroll.scrollTop = 0; if (!this.shown()) { this.back = document.activeElement; this.el.hidden = false; this._place(); } if (!this.rows.length) this._load(); else this._fit(); }
     playing(name) { if ((name || '') === this.now) return; this.now = name || ''; if (!this.shown()) return; if (this.view === 'fit' && !this.ref) this._fit(); else this._rows(true); }
     changed(p) { if (p) this.progress = p; if (!this.shown()) return; this._foot(); if (!p || (p.done !== this.doneAt && Date.now() - this.fetched > 30000)) this._load(); }
 
