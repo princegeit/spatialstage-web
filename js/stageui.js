@@ -214,7 +214,7 @@
       const l = host.loop() || { on: false, len: 'song' }, bars = l.len === 'song' ? 0 : Number(l.len), some = bars === 1 ? '1 bar' : bars + ' bars';
       cls(loop.b, 'on', l.on); loop.b.setAttribute('aria-pressed', String(!!l.on)); set(loop.n, bars ? String(bars) : ''); loop.b.disabled = loop.len.disabled = !there;
       if (loop.len.value !== String(l.len) && !isOpen(loop.len)) loop.len.value = String(l.len);
-      tip(loop.b, !l.on ? 'Loop: ' + (bars ? some + ' of what plays' : 'the whole song') + ', again and again' : bars && l.bar !== null && l.bar !== undefined ? (bars === 1 ? 'Bar ' + (l.bar + 1) + ' goes' : 'Bars ' + (l.bar + 1) + ' to ' + (l.bar + bars) + ' go') + ' round. Press to stop looping.' : bars ? some + ' go round. Press to stop looping.' : 'The song starts over when it ends. Press to stop looping.');
+      tip(loop.b, !l.on ? 'Loop: ' + (bars ? some + ' of what plays' : 'the whole song') + ', again and again' : bars && l.bar !== null && l.bar !== undefined && l.bar >= 0 ? (bars === 1 ? 'Bar ' + (l.bar + 1) + ' goes' : 'Bars ' + (l.bar + 1) + ' to ' + (l.bar + bars) + ' go') + ' round. Press to stop looping.' : bars ? some + ' go round. Press to stop looping.' : 'The song starts over when it ends. Press to stop looping.');
     }
     new ResizeObserver(() => document.documentElement.style.setProperty('--bar', (el.offsetHeight ? el.offsetHeight : 0) + 'px')).observe(el);
 
