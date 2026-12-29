@@ -20,6 +20,7 @@
 //     host.effect(s)        host.setEffect(s, id)                  host.effects   [{ id, name }]
 //     host.open(s, what)    'motion' | 'effect' | 'input' (added stems)          host.opened(s, what)
 //     host.library()        async: session.js library()              host.songs()   [{ name, title, duration }] in the list's order
+//     host.loop()           { on, len: 'song' | 16 | 8 | 4 | 2 | 1, bar } | null     host.setLoop({ on, len })   the loop beside Play and Stop
 //   stage.foot(s)           the html of the lower half of a card   stage.bind(s, card)
 //   stage.cards()  stage.bar()  stage.levels()                     something may have changed
 //   stage.columns(row, name)   puts tempo and key into a row of the playlist     stage.listed()  the rows are there
@@ -34,12 +35,19 @@
     ['With the sound (FFT)', [['fft0', 'Pitch'], ['fft1', 'Hits (onset)'], ['fft2', 'Loudest band'], ['fft4', 'Its own stereo place'], ['fft5', 'Parts of the song'], ['fft6', 'Steps on the beat']]],
   ];
   const DOTS = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1.9"/><circle cx="12" cy="12" r="1.9"/><circle cx="19" cy="12" r="1.9"/></svg>';
+  const LOOP = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7h10v3l4-4-4-4v3H5v6h2V7zm10 10H7v-3l-4 4 4 4v-3h12v-6h-2v4z"/></svg>';
+  const LOOP_LENGTHS = [['song', 'Whole song'], ['16', '16 bars'], ['8', '8 bars'], ['4', '4 bars'], ['2', '2 bars'], ['1', '1 bar']];
   const CSS = `
   :root { --bar: 0px; }
   #nowBar { position: sticky; top: 0; z-index: 16; margin: -10px -10px 10px; padding: 10px 14px 8px; background: #141416; border-bottom: 1px solid rgba(255,255,255,0.1);
             display: grid; grid-template-columns: auto minmax(180px, 1.1fr) minmax(200px, 1.6fr) minmax(130px, 210px); align-items: center; gap: 6px 18px; }
   body.nb-off #nowBar { display: none; }
   #nowBar #transportBar { margin: 0; gap: 6px; } #nowBar #progressRow, #nowBar #volumeRow { margin: 0; }
+  .nb-loop { display: inline-flex; } .nb-loop-btn { position: relative; border-radius: 8px 0 0 8px; } .nb-loop-btn b { position: absolute; right: 4px; bottom: 2px; font-size: 0.6rem; line-height: 1; }
+  #nowBar .nb-loop-btn.on { background: #0f8; border-color: #0f8; color: #111; }
+  .nb-loop select { width: 18px; padding: 0; border: 1px solid rgba(255,255,255,0.15); border-left: 0; border-radius: 0 8px 8px 0; color: transparent; font-size: 0.8rem; cursor: pointer; -webkit-appearance: none; appearance: none;
+    background: rgba(255,255,255,0.06) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%23aaa' stroke-width='1.6'/%3E%3C/svg%3E") no-repeat center; }
+  .nb-loop select:hover:not(:disabled) { background-color: rgba(255,255,255,0.12); } .nb-loop select option { color: #eee; background: #222226; } .nb-loop select:disabled, .nb-loop-btn:disabled { opacity: 0.45; cursor: default; }
   #nowBar #progressRow .time-label { font-size: 0.8rem; color: #ccc; }
   #nowBar #volumeRow .field-label { margin: 0; white-space: nowrap; }
   .nb-song { min-width: 0; } .nb-title { font-size: 1.12rem; font-weight: 700; color: #fff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.25; }
@@ -193,6 +201,21 @@
     let lib = {}, asked = 0, sort = { by: 'mine', down: false };
     el.id = 'nowBar'; el.setAttribute('role', 'region'); el.setAttribute('aria-label', 'Now playing'); help.type = 'button'; ill.setAttribute('role', 'status'); facts.append(ill, help, bpm, key, more); song.append(title, facts);
     const got = (id) => document.getElementById(id); el.append(got('transportBar'), song, got('progressRow'), got('volumeRow'), stems); document.body.insertBefore(el, got('app'));
+    // The loop, beside Play and Stop: a switch, and how much of the song goes round.
+    let loop = null;
+    if (host.loop) {
+      const wrap = h('span', 'nb-loop'), b = h('button', 'tport-btn nb-loop-btn'), n = h('b'), len = h('select'); b.type = 'button'; b.id = 'loopBtn'; b.innerHTML = LOOP; b.append(n); b.setAttribute('aria-label', 'Loop');
+      len.id = 'loopLen'; len.title = 'How much goes round'; len.setAttribute('aria-label', 'How much goes round'); for (const [v, t] of LOOP_LENGTHS) len.append(new Option(t, v));
+      wrap.append(b, len); got('stopBtn').after(wrap); loop = { b, n, len };
+      b.addEventListener('click', () => { host.setLoop({ on: !(host.loop() || {}).on }); bar(); });
+      len.addEventListener('change', () => { host.setLoop({ len: len.value === 'song' ? 'song' : Number(len.value), on: true }); len.blur(); bar(); });
+    }
+    function loopShown(there) {
+      const l = host.loop() || { on: false, len: 'song' }, bars = l.len === 'song' ? 0 : Number(l.len), some = bars === 1 ? '1 bar' : bars + ' bars';
+      cls(loop.b, 'on', l.on); loop.b.setAttribute('aria-pressed', String(!!l.on)); set(loop.n, bars ? String(bars) : ''); loop.b.disabled = loop.len.disabled = !there;
+      if (loop.len.value !== String(l.len) && !isOpen(loop.len)) loop.len.value = String(l.len);
+      tip(loop.b, !l.on ? 'Loop: ' + (bars ? some + ' of what plays' : 'the whole song') + ', again and again' : bars && l.bar !== null && l.bar !== undefined ? (bars === 1 ? 'Bar ' + (l.bar + 1) + ' goes' : 'Bars ' + (l.bar + 1) + ' to ' + (l.bar + bars) + ' go') + ' round. Press to stop looping.' : bars ? some + ' go round. Press to stop looping.' : 'The song starts over when it ends. Press to stop looping.');
+    }
     new ResizeObserver(() => document.documentElement.style.setProperty('--bar', (el.offsetHeight ? el.offsetHeight : 0) + 'px')).observe(el);
 
     // What a stem plays, in words: { what, how, kind: 'song' | 'other' | 'none', quiet, warn }
@@ -243,7 +266,7 @@
     /* the bar */
     const round = (v) => (Math.round(v * 10) / 10).toString();
     function bar() {
-      const n = host.now(), bad = n.trouble || ''; cls(facts, 'bad', !!bad); set(ill, bad); ill.hidden = !bad; help.hidden = !(bad && n.help); if (n.help) { set(help, n.help.text); help.onclick = n.help.go; }
+      const n = host.now(), bad = n.trouble || ''; if (loop) loopShown(!!n.title); cls(facts, 'bad', !!bad); set(ill, bad); ill.hidden = !bad; help.hidden = !(bad && n.help); if (n.help) { set(help, n.help.text); help.onclick = n.help.go; }
       const v = host.session(), f = lib[n.name] || {}, live = v && v.song && v.song.name === n.name && v.beat && !v.beat.at ? 60 / v.beat.P : null, t = live || f.bpm, w = host.dj();
       set(title, n.title || (n.sep ? 'Live separate' : 'No song loaded')); tip(title, n.title || ''); set(bpm, n.title && t ? (!live && f.loose ? '~' : '') + round(t) + ' BPM' : ''); bpm.hidden = !bpm.textContent;
       const c = f.camelot || (live && v.camelot) || '', kn = f.key || (live && v.key) || ''; set(key, n.title && c ? 'Key ' + c + (kn ? ' (' + kn + ')' : '') : ''); key.hidden = !key.textContent;

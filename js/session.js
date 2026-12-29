@@ -136,6 +136,14 @@
         sep: this._sep(), fresh: this.host.fresh ? this.host.fresh() : {}, beats: Object.fromEntries(Object.values(this.tracks).flatMap((t) => t.slots).filter((x) => x && this.beats.has(x.name)).map((x) => [x.name, this.beats.get(x.name)])),
       };
     }
+    // The n bars that play now (or that begin at bar `from`), in seconds of the song: what the transport's loop goes round.
+    // Null while the song's beat is not known.
+    span(n, from) {
+      if (this.state !== 'ready' || !this.info || !this.info.beat) return null;
+      const b = from === undefined ? Math.floor(this._bar() + 0.03) : from, B = this.info.beat;
+      return { bar: b, from: Math.max(0, barTime(B, b)), to: barTime(B, b + n) };
+    }
+    say(text) { this._say(text); this.host.changed(); }
     _waveOf(k) { return { wave: (k && k.wave) || null, first: k ? k.first : 0, len: k ? k.len : 0 }; }
     // Where it lies, for the screen: which moment of its own song is heard at which bar.
     _lie(of, src) { const o = lies(of.place, src.fix, null); return o && { move: o.move, f: o.f, tune: o.tune, ms: o.ms, first: o.first, len: o.len, P: of.place.P, edge: of.place.edge, mine: !!of.place.mine }; }

@@ -165,6 +165,7 @@ const stage = SSStage.create({
   opened: (s, what) => (what === 'input' ? activeExtStem === s : what === 'effect' ? activeFxStem === s : activeSpatialStem === s),
   show: () => { if (window.railShow) railShow('stemCol'); },
   library: () => session.library(), songs: () => songs.map((s) => ({ name: s.name, title: s.name, duration: s.duration || null })),
+  loop: () => loopState(), setLoop: (m) => setLoop(m),
 });
 function pickEffect(s, id) {
   sendFx(s, 'fx', id);
@@ -1663,7 +1664,7 @@ async function loadSongIndex(i, autoplay, startAt, keepSetup) {
 let nextUp = null;                 // { song, decoded: a promise }
 const READ_AHEAD_S = 30, OVER_S = 2.6;
 setInterval(() => {
-  if (!engine.playing || !engine.song || loading || engine.next || (dj.set && dj.set.phase !== 'prepare') || dj.adding || !songs.includes(loadedSong)) { if (nextUp && !engine.playing) nextUp = null; return; }
+  if (!engine.playing || !engine.song || engine.loop || loading || engine.next || (dj.set && dj.set.phase !== 'prepare') || dj.adding || !songs.includes(loadedSong)) { if (nextUp && !engine.playing) nextUp = null; return; }
   const left = engine.song.duration - engine.position(), next = songs[(songs.indexOf(loadedSong) + 1) % songs.length];
   if (left > READ_AHEAD_S || engine.song.duration < 8) { nextUp = null; return; }
   if (next === loadedSong) return;                                                       // goes round, in onEnded
@@ -2225,6 +2226,21 @@ prevBtn.addEventListener('click', () => {
 });
 nextBtn.addEventListener('click', () => { if (songs.length) loadSongIndex(songIndex < 0 ? 0 : (songIndex + 1) % songs.length, wantsPlay()); buzz(15); });
 stopBtn.addEventListener('click', () => { engine.stop(); buzz(15); });
+/* The transport's loop (engine.setLoop; the button is stageui.js): the whole song again and again, or the bars that play now. */
+let loopLen = 'song';
+function loopState() { const l = engine.loop; return { on: !!l, len: loopLen, bar: l && !l.song ? l.bar : null }; }
+function setLoop(m) {
+  const len = m.len !== undefined ? m.len : loopLen, on = m.on === undefined ? !!engine.loop : !!m.on; loopLen = len;
+  if (!on) engine.setLoop(null);
+  else if (len === 'song') engine.setLoop({ song: true });
+  else {
+    // Where it begins stays while the bars still hold what plays; else the bars that play now.
+    const cur = engine.loop && !engine.loop.song ? engine.loop : null; let span = session.span(len, cur ? cur.bar : undefined);
+    if (span && cur && engine.position() >= span.to - 0.05) span = session.span(len);
+    if (span) engine.setLoop(span); else { engine.setLoop(null); session.say('The beat of this song is not found yet, so its bars cannot be looped. The whole song can.'); }
+  }
+  stage.bar(); buzz(15);
+}
 playPauseBtn.addEventListener('click', async () => {
   await engine.ensure();
   if (engine.playing) { engine.pause(); if (loading) loading.autoplay = false; }

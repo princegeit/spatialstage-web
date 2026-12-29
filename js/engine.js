@@ -25,7 +25,8 @@
 // -135, 135 degrees, gain cos(min(distance, 90)) each. Recording taps the
 // stereo mix after the swap - what the headphones hear - as writesf~ does.
 (function () {
-  const FADE = { song: 2.5, skip: 1.2, seek: 0.25, pause: 0.35, stop: 0.9, join: 0.4 }, CURVE = Float32Array.from({ length: 65 }, (_, i) => Math.sin(Math.PI / 2 * i / 64));
+  // (loop: a few bars going round, over in no time; the whole song starting over takes join. LOOP_AHEAD_S: how early the next round is set up.)
+  const LOOP_AHEAD_S = 1.5, FADE = { song: 2.5, skip: 1.2, seek: 0.25, pause: 0.35, stop: 0.9, join: 0.4, loop: 0.03 }, CURVE = Float32Array.from({ length: 65 }, (_, i) => Math.sin(Math.PI / 2 * i / 64));
   const BASE_DELAY_S = 0.005;
   const ITD_S = 0.0003;
   const RAMP_TAU = 0.012;   // setTargetAtTime time constant; ~40 ms to settle, no clicks at 40 Hz updates
@@ -75,6 +76,7 @@
       this.next = null;                    // { song, onSwap, sources, when }: follows without a gap (queueSong)
       this.layerGain = { song: {}, live: {} };
       this.layers = {};                    // a player's name -> a sound along with the song (setLayer)
+      this.loop = null; this.jumping = null; this.loopTimer = null;      // setLoop: what goes round, and the round that is set up
       this.routes = {};                    // input stem -> the stem its link and instrument are heard on (routeInput)
       this.onEnded = null;
       this.onStateChange = null;
@@ -926,6 +928,7 @@
     // Out of the song there is, for another one: it fades away by itself, and the next play() comes up under it.
     _leave(sec = FADE.song) {
       const on = this.playing;
+      this._loopOfSong();
       this._disarmNext(); this.next = null;
       for (const s in this.layers) this.setLayer(s, null, on ? sec : 0);
       this._stopSources(on ? sec : 0);
@@ -935,7 +938,7 @@
        needs. Of a big song only the piece that can still be heard is kept (from song.base on), and what is kept goes round. */
     hold(keep = 90) {
       if (!this.playing || !this.song || this.held || this.next) return;
-      this.held = true;
+      this._disarmLoop(); this.held = true;
       const song = this.song, sr = this.ctx.sampleRate, bufs = Object.values(song.buffers); let bytes = 0; for (const b of bufs) bytes += b.length * 8;
       if (bytes > 2e8 && song.base === undefined && song.duration > keep + 30) {
         const when = Math.ceil((this.ctx.currentTime + 0.4) * sr) / sr, at = this.offset + when - this.startedAt, from = Math.floor(Math.max(0, Math.min(at, song.duration - 20)) * sr) / sr, cut = {};
@@ -962,6 +965,7 @@
     // audio. Lasts until the song is loaded again.
     setStemAudio(stem, pair, sampleRate) {
       if (!this.song || !this.ctx) return false;
+      this._disarmLoop();
       if (this.song.own) { this.ownOn(this.song.own, false); this.song.own = null; }
       const buf = this.ctx.createBuffer(2, pair[0].length, sampleRate);
       buf.copyToChannel(pair[0], 0); buf.copyToChannel(pair[1], 1);
@@ -1393,7 +1397,7 @@
     _ownNow(own) { const v = this.sources && this.sources.other && this.sources.other.own; return v && (!own || v.own === own) ? v : null; }
     // The song that plays has this from now on.
     setOwn(own) {
-      const song = this.song; if (!song || song.own === own || !song.buffers.other) return; song.own = own; this._ownAnew(song);
+      const song = this.song; if (!song || song.own === own || !song.buffers.other) return; this._disarmLoop(); song.own = own; this._ownAnew(song);
       const old = this.playing && !this.held && this.sources && this.sources.other; if (old) {
         const grid = this._grid(song), at = Math.ceil((this.offset + this.ctx.currentTime + 0.1 - this.startedAt) * grid - 1e-6) / grid, when = this.startedAt + at - this.offset; old.onended = null; try { old.stop(when); } catch (e) {} this.sources.other = this._ownVoice(song, when, at, 0);
         if (song.cut) this.sources.other.stop(this.startedAt + song.duration - this.offset); for (const s in this.sources) this.sources[s].onended = null; this._watchEnd();
@@ -1448,6 +1452,7 @@
        its parts overlap a little and are added up. Or { buffer, shift }: a sound that begins `shift` seconds into the song (or before it). */
     setLayer(name, buffer, sec = FADE.join, to = null) {
       const was = this.layers[name]; if (!was && !buffer) return;
+      this._disarmLoop();
       let l = was;
       if (!l) { l = this.layers[name] = { buffer: null, song: null, src: null, gain: this.ctx.createGain(), early: 0, to: null }; l.gain.gain.value = 0; if (name === '@sep') { l.early = SSLiveSeparator.DELAY_S; l.gain.gain.value = 1; l.gain.connect(this.sep.unit.input); } }
       this._stopLayer(l, sec); l.buffer = buffer; l.song = buffer ? this.song : null;
@@ -1462,18 +1467,20 @@
     addPart(live, at, x) {
       const buffer = this.ctx.createBuffer(2, x[0].length, live.rate); x.forEach((a, c) => buffer.copyToChannel(a, c));
       live.parts.push({ at, buffer });
-      for (const s in this.layers) { const l = this.layers[s]; if (l.buffer === live && l.src && l.src.play) l.src.play({ at, buffer }); }
+      for (const s in this.layers) { const l = this.layers[s]; if (l.buffer === live) for (const src of [l.src, l.coming]) if (src && src.play) src.play({ at, buffer }); }
     }
     _startParts(l, t, at, up) {
       const live = l.buffer, bus = this.ctx.createGain(), going = new Set(), zero = t - at; bus.connect(l.gain);
       if (up > 0) { bus.gain.value = 0; bus.gain.setValueCurveAtTime(CURVE, t, up); }
       const play = (p) => { const s = this.ctx.createBufferSource(), when = zero + p.at / live.rate, late = Math.max(0, Math.max(t, this.ctx.currentTime + 0.01) - when); if (late >= p.buffer.duration) return; s.buffer = p.buffer; s.connect(bus); s.onended = () => { going.delete(s); s.disconnect(); }; going.add(s); s.start(when + late, late); };
       for (const p of live.parts) play(p);
-      l.src = { play, fader: bus, disconnect() {}, stop: (when) => { for (const s of going) try { s.stop(when); } catch (e) {} setTimeout(() => bus.disconnect(), Math.max(0, (when || 0) - this.ctx.currentTime) * 1000 + 200); } };
+      let bye = null;
+      l.src = { play, fader: bus, disconnect() {}, stop: (when) => { for (const s of going) try { s.stop(when); } catch (e) {} clearTimeout(bye); bye = setTimeout(() => bus.disconnect(), Math.max(0, (when || 0) - this.ctx.currentTime) * 1000 + 200); } };
     }
-    _startLayer(l, up = 0) {
+    // (from, offset: the second `offset` of the song is at the time `from`; a loop's next round asks ahead of time.)
+    _startLayer(l, up = 0, from = this.startedAt, offset = this.offset) {
       if (!l.buffer || l.song !== this.song) return;
-      const t = Math.max(this.startedAt, this.ctx.currentTime + 0.03), at = this.offset + (t - this.startedAt) + l.early;
+      const t = Math.max(from, this.ctx.currentTime + 0.03), at = offset + (t - from) + l.early;
       if (l.buffer.parts) return this._startParts(l, t, at, up);
       const buf = l.buffer.buffer || l.buffer, in_ = at - (l.buffer.shift || 0); if (in_ >= buf.duration) return;
       l.src = this._voice(buf, l.gain, t + Math.max(0, -in_), Math.max(0, in_), in_ < 0 ? 0 : up);
@@ -1522,9 +1529,44 @@
       if (was) this.play(); else this._changed();
       return true;
     }
+    /* The transport's loop: { song: true } the whole song again and again, { from, to } a few bars of it (seconds); null: off.
+       The round that comes is set up a moment ahead, on the audio clock, so that it begins on the very sample. */
+    setLoop(loop) {
+      this._disarmLoop(); this.loop = loop || null; clearInterval(this.loopTimer); this.loopTimer = null;
+      if (!this.loop) return this._armNext();
+      this._disarmNext(); this.loopTimer = setInterval(() => this._armLoop(), 200); this._armLoop();
+    }
+    // Another song: its bars are not the ones that went round. The whole-song loop stays on.
+    _loopOfSong() { if (this.loop && !this.loop.song) this.setLoop(null); else this._disarmLoop(); }
+    _armLoop() {
+      this._turn();
+      const l = this.loop, song = this.song; if (!l || !song || !this.playing || this.held || this.jumping || !this.sources) return;
+      const fade = l.song ? FADE.join : FADE.loop, from = l.song ? 0 : l.from, end = l.song ? song.duration - fade : Math.min(l.to, song.duration);
+      const when = this.startedAt + end - this.offset;
+      if (when - this.ctx.currentTime > LOOP_AHEAD_S || (song.base !== undefined && from < song.base)) return;
+      // Switched on just before the end of the round: as soon as it can, as far into it as it is then late, so the beat goes on.
+      const at = Math.max(when, this.ctx.currentTime + 0.01), into = from + (at - when), sources = this._startSources(song, at, into, fade);
+      for (const s in this.sources) this._letGo(this.sources[s], fade, at);
+      for (const s in this.layers) { const y = this.layers[s], old = y.src; if (old) this._letGo(old, fade, at); y.src = null; this._startLayer(y, fade, at, into); y.coming = y.src; y.src = old; }
+      this.jumping = { when: at, offset: into, sources };
+    }
+    _turn() {      // the round that was set up has begun: it is the one that plays now
+      const j = this.jumping; if (!j || this.ctx.currentTime < j.when) return;
+      this.jumping = null; this.sources = j.sources; this.offset = j.offset; this.startedAt = j.when; this._watchEnd();
+      for (const s in this.layers) { const y = this.layers[s]; if (y.coming !== undefined) { y.src = y.coming; y.coming = undefined; } }
+    }
+    _disarmLoop() {      // the round that was coming does not: what plays goes on past the loop's end (until it is set up again)
+      this._turn(); const j = this.jumping; if (!j) return; this.jumping = null;
+      for (const s in j.sources) this._letGo(j.sources[s], 0);
+      const cut = this.song && this.song.cut, t = this.ctx.currentTime, keep = (src, end) => { for (const { gain: g } of [src.fader, ...(src.more || [])]) { g.cancelScheduledValues(t); g.setValueAtTime(1, t); } try { src.stop(end); } catch (e) {} };
+      for (const s in this.sources) keep(this.sources[s], cut ? this.startedAt + cut - this.offset : t + 1e5);
+      for (const s in this.layers) { const y = this.layers[s]; if (y.coming) this._letGo(y.coming, 0); y.coming = undefined; if (y.src) keep(y.src, t + 1e5); }
+      this._watchEnd();
+    }
+
     _armNext() {
       const n = this.next;
-      if (!n || n.sources || !this.playing) return;
+      if (!n || n.sources || !this.playing || this.loop) return;
       const when = this.startedAt + this.song.duration - this.offset;
       if (when < this.ctx.currentTime + 0.02) return;      // too late to be exact: _finished starts it
       n.when = when; n.sources = this._startSources(n.song, when, 0);
@@ -1534,7 +1576,7 @@
       for (const s in n.sources) { try { n.sources[s].stop(); } catch (e) {} }
       n.sources = null;
     }
-    _takeNext() { const n = this.next; this.next = null; this.song = n.song; this.offset = 0; if (n.onSwap) n.onSwap(); return n; }
+    _takeNext() { const n = this.next; this.next = null; this._loopOfSong(); this.song = n.song; this.offset = 0; if (n.onSwap) n.onSwap(); return n; }
 
     pause() {
       if (!this.playing) return;
@@ -1545,6 +1587,7 @@
     }
 
     stop() {
+      this._loopOfSong();
       this._stopSources(FADE.stop);
       this.playing = false;
       this.offset = 0;
@@ -1554,6 +1597,7 @@
     seek(sec) {
       const was = this.playing, song = this.song;
       if (song && song.base !== undefined && (sec < song.base || sec > song.base + Math.max(...Object.values(song.buffers).map((b) => b.duration)))) { if (this.onNeedWhole) this.onNeedWhole(sec); return; }
+      if (this.loop && !this.loop.song && (sec < this.loop.from - 0.05 || sec >= this.loop.to)) this.setLoop(null);      // a jump out of the bars that go round ends it
       if (was) { this._stopSources(FADE.seek); this._under = FADE.seek; }
       this.playing = false;
       this.offset = Math.max(0, Math.min(sec, song ? song.duration : 0));
@@ -1563,10 +1607,12 @@
     position() {
       if (!this.song) return 0;
       if (!this.playing) return this.offset;
+      this._turn();
       return Math.min(this.offset + Math.max(0, this.ctx.currentTime - this.startedAt), this.song.duration);
     }
 
     _stopSources(sec = 0) {
+      this._disarmLoop();
       this._disarmNext();
       for (const s in this.layers) this._stopLayer(this.layers[s], sec);
       if (!this.sources) return;
@@ -1575,6 +1621,8 @@
     }
 
     _finished() {
+      // The end was reached before the next round was set up (a page that was frozen): over again from here.
+      if (this.loop) { const from = this.loop.song ? 0 : this.loop.from; this._stopSources(); this.playing = false; this.offset = from; this.play(); this._changed(); return; }
       if (this.next) {
         const n = this._takeNext();
         this.playing = false;
