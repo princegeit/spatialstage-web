@@ -31,8 +31,15 @@
       try { await into(f.handle, ''); } finally { scanning--; sort(); }
     }
     const keep = () => store([...folders, ...shut].filter((f) => f.handle).map((f) => f.handle));
-    const open = (handle) => { const f = { name: handle.name, handle }; folders = [...folders.filter((x) => x.name !== f.name), f]; shut = shut.filter((x) => x.name !== f.name); keep(); walk(f).catch(() => {}); };
-    store().then((l) => { shut = (l || []).filter((h) => !folders.some((f) => f.name === h.name)).map((handle) => ({ name: handle.name, handle })); if (shut.length) changed(); });
+    // Two folders of the same name are both there: the second one is told apart by a number.
+    let opening = Promise.resolve();
+    const open = (handle) => (opening = opening.then(async () => {
+      const same = async (x) => !!(x.handle && x.handle.isSameEntry && await x.handle.isSameEntry(handle));
+      let name = null; for (const x of [...folders, ...shut]) if (await same(x)) name = x.name;
+      if (name === null) { name = handle.name; for (let i = 2; [...folders, ...shut].some((x) => x.name === name); i++) name = `${handle.name} (${i})`; }
+      const f = { name, handle }; folders = [...folders.filter((x) => x.name !== name), f]; shut = shut.filter((x) => x.name !== name); keep(); walk(f).catch(() => {});
+    }).catch(() => {}));
+    store().then((l) => { shut = (l || []).filter((h) => !folders.some((f) => f.name === h.name)).map((handle, i, all) => { const n = all.slice(0, i).filter((h) => h.name === handle.name).length; return { name: n ? `${handle.name} (${n + 1})` : handle.name, handle }; }); if (shut.length) changed(); });
     // Where the browser has no such picker: the older way, for this visit only.
     const choose = () => new Promise((ok) => { const i = document.createElement('input'); i.type = 'file'; i.multiple = true; i.webkitdirectory = true; i.addEventListener('change', () => { const l = [...i.files]; if (l.length) { const root = l[0].webkitRelativePath.split('/')[0]; songs = songs.filter((s) => s.root !== root); folders = [...folders.filter((f) => f.name !== root), { name: root }]; for (const f of l) if (AUDIO.test(f.name)) add(root, f.webkitRelativePath.split('/').slice(1).join('/'), async () => f); sort(); } ok(); }); i.addEventListener('cancel', () => ok()); i.click(); });
     async function pick() { if (!window.showDirectoryPicker) return choose(); let h; try { h = await showDirectoryPicker({ id: 'music', startIn: 'music' }); } catch (e) { if (e.name === 'AbortError') return; throw e; } open(h); }

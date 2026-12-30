@@ -59,7 +59,7 @@
   .lw-view, .lw-val { display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px 8px; border: 0; border-radius: 7px; background: none; text-align: left; } .lw-view span, .lw-val span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .lw-view i, .lw-val i { font-style: normal; color: #7c7c82; font-variant-numeric: tabular-nums; } .lw-view:hover, .lw-val:hover { background: #222226; } .lw-view[aria-pressed="true"] { background: #12291e; color: #0f8; font-weight: 600; }
   .lw-val { flex: none; content-visibility: auto; contain-intrinsic-size: auto 29px; } .lw-val[aria-pressed="true"] { background: #0f8; color: #052; font-weight: 700; } .lw-val[aria-pressed="true"] i { color: #052; }
-  .lw-by { display: flex; align-items: center; gap: 8px; margin: 8px 0 4px; padding-top: 10px; border-top: 1px solid #2a2a2f; color: #a8a8ad; } .lw-by select { flex: 1; height: 30px; }
+  .lw button.lw-add { flex: none; margin-top: 6px; padding: 7px 8px; border: 1px solid #3a3a40; border-radius: 7px; background: #222226; } .lw-by { display: flex; align-items: center; gap: 8px; margin: 8px 0 4px; padding-top: 10px; border-top: 1px solid #2a2a2f; color: #a8a8ad; } .lw-by select { flex: 1; height: 30px; }
   .lw-values { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; scrollbar-width: thin; scrollbar-color: rgba(255,255,255,.25) transparent; }
   .lw-list { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
   .lw-chips { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 10px; border-bottom: 1px solid #2a2a2f; } .lw-chips:empty { display: none; } .lw-chips button { padding: 4px 9px; border: 1px solid #0f8; border-radius: 20px; background: #12291e; color: #0f8; }
@@ -103,6 +103,7 @@
       for (const [v, t] of [['all', 'All songs'], ['fit', 'Goes with what plays'], ['split', 'Stems ready'], ['unsplit', 'Not split']]) { const b = this.views[v] = button('lw-view', '', () => this._view(v)); b.append(h('span', '', t), h('i')); side.append(b); }
       const by = h('label', 'lw-by', 'Browse by'), sel = h('select'); for (const [id, name] of FACETS) sel.append(new Option(name, id)); sel.value = this.facet; sel.addEventListener('change', () => { this.facet = sel.value; keep('facet', this.facet); this.values.scrollTop = 0; this._values(); }); by.append(sel);
       this.values = h('div', 'lw-values'); side.append(by, this.values);
+      if (this.host.addFolder) side.append(button('lw-add', '+ Add a music folder', () => this.host.addFolder(), 'Its songs come in beside those of the folders already open'));
       const list = h('div', 'lw-list'); this.chips = h('div', 'lw-chips'); this.head = h('div', 'lw-head'); this.scroll = h('div', 'lw-scroll'); this.say = h('p', 'lw-say'); this.space = h('div', 'lw-space'); this.rowsEl = h('div');
       this.space.append(this.rowsEl); this.scroll.append(this.say, this.space); list.append(this.chips, this.head, this.scroll); main.append(side, list); this.foot = h('div', 'lw-foot'); w.append(top, main, this.foot); document.body.append(w);
       this.scroll.addEventListener('scroll', () => { if (this.due) return; this.due = true; requestAnimationFrame(() => { this.due = false; this._rows(false); }); }, { passive: true });
