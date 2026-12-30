@@ -262,7 +262,7 @@
       const song = engine.song;
       if (engine.playing && song) {
         const e = engine.beatsOf(), b = e && e.status === 'ready' && e.data.song;
-        if (b && b.beats && b.beats.length > 1) { lineAt = engine.ctx.currentTime; return { now: engine.offset + engine.ctx.currentTime - engine.startedAt, unit: 1, beats: b.beats, bpm: b.bpm, tag: song.name }; }
+        if (b && b.beats && b.beats.length > 1) { lineAt = engine.ctx.currentTime; return { now: engine.offset + engine.clock() - engine.startedAt, unit: 1 / engine.rate, beats: b.beats, bpm: b.bpm, tag: song.name }; }
       }
       const c = o.motion.performer.clock;                             // moved on by this tick, which began at lastAt
       if (engine.ctx) lineAt = audioAt(o.motion.lastAt);

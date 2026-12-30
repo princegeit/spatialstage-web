@@ -140,7 +140,7 @@ let session = null, sources = null, sesWin = null, sesView = null;      // the s
 // The two layers of a stem, the song's own and the live separator's (js/layers.js, which the rig's bridge runs too).
 let sepLeaving = false;
 const layers = new SSLayers.Layers({
-  now: () => ({ playing: engine.playing, position: engine.song ? engine.position() : 0 }),
+  now: () => ({ playing: engine.playing, position: engine.song ? engine.position() : 0, rate: engine.rate }),
   sep: () => { const st = engine.sep && engine.sep.unit.status.state; return !sep.on || sepLeaving ? 'off' : st === 'running' ? (!sepRunning || sepRunning.source !== 'file' || sepFile.ready ? 'on' : sepFile.state === 'error' ? 'bad' : 'soon') : st === 'error' || st === 'lost' ? 'bad' : 'starting'; },
   hears: () => !!engine.sep && performance.now() - engine.sep.unit.soundAt < 4000,
   start: () => {},
@@ -166,6 +166,8 @@ const stage = SSStage.create({
   show: () => { if (window.railShow) railShow('stemCol'); },
   library: () => session.library(), songs: () => songs.map((s) => ({ name: s.name, title: s.name, duration: s.duration || null })),
   loop: () => loopState(), setLoop: (m) => setLoop(m),
+  // The tempo knob. Not with Live separate (what it separates is as recorded), nor in a browser that cannot keep the pitch.
+  tempo: () => (sep.on || (engine.ctx && !engine.stretchable) ? null : { rate: engine.rate }), setTempo: (r) => engine.setRate(r),
 });
 function pickEffect(s, id) {
   sendFx(s, 'fx', id);
@@ -3853,7 +3855,7 @@ async function djLook() {
 const dj = new SSDJ.DJ({
   mix: djMix,
   songs: async () => { djLearn(); return songs.map((s) => Object.assign({ name: s.name, title: s.name, duration: s.duration || null, unsplit: canSplit(s) }, djKnown[djId(s)])); },
-  now: () => ({ song: loadedSong ? loadedSong.name : null, playing: engine.playing, position: engine.song ? engine.position() : 0 }),
+  now: () => ({ song: loadedSong ? loadedSong.name : null, playing: engine.playing, position: engine.song ? engine.position() : 0, rate: engine.rate }),
   play: (name, at) => { const i = songs.findIndex((s) => s.name === name); if (i >= 0) loadSongIndex(i, true, at); },
   smooth: () => true,
   seek: (s) => engine.seek(s),
@@ -3915,7 +3917,7 @@ async function deckLookAt(name, stems, strict) {
   }
   return { info, stems, src: stems && { rate: src.rate, frames: src.frames, st: st.map((s, i) => (want[i] ? s : null)) } };
 }
-const liveNow = () => ({ id: isMix() ? mixId(engine.song) : engine.song ? engine.song.name : null, position: engine.song ? engine.position() : 0, playing: engine.playing, t: Date.now() / 1000 });
+const liveNow = () => ({ id: isMix() ? mixId(engine.song) : engine.song ? engine.song.name : null, position: engine.song ? engine.position() : 0, playing: engine.playing, rate: engine.rate, t: Date.now() / 1000 });
 setInterval(() => { if (music.active()) music.live('now', liveNow()); }, 200);
 /* ---- "own": a song that is not split and plays itself is separated while it plays (the rig: bridge/server.js "own") ----
  * All of it is on `other`; decklive.js makes its four stems of it, piece by piece ahead of where it plays, and the player puts them in its place (engine.js
@@ -4036,7 +4038,7 @@ session = new SSSession.Session({
   layers, ext: sources, voices: 8, settle: 60, spare: 2,
   stems: () => ALL_STEMS.filter((s, i) => i < 6 || (IS_INPUT.has(s) ? inputAdded[s] : songHasParts())).map((stem) => ({ stem, input: IS_INPUT.has(stem), part: IS_PART.has(stem) })),
   songs: async () => songs.map((s) => ({ name: s.name, title: s.name, duration: s.duration || null, unsplit: canSplit(s) })),
-  now: () => ({ song: engine.song ? engine.song.name : null, id: engine.song ? (isMix() ? mixId(engine.song) : engine.song.name) : undefined, offset: 0, mix: isMix(), playing: engine.playing, position: engine.song ? engine.position() : 0 }),
+  now: () => ({ song: engine.song ? engine.song.name : null, id: engine.song ? (isMix() ? mixId(engine.song) : engine.song.name) : undefined, offset: 0, mix: isMix(), playing: engine.playing, position: engine.song ? engine.position() : 0, rate: engine.rate }),
   facts: (name) => djFactsOf(name), tempo: (name) => { const x = songs.find((q) => q.name === name); return (x && djKnown[djId(x)]) || null; },
   look: (name) => deckBusy(async () => { let { info } = await deckLook(name); if (!deckWaves.has(info.wave)) { deckInfo.delete(name); ({ info } = await deckLook(name)); } return { info, wave: info.wave }; }),
   raw: (name) => music.has(name) || !!plainSong(name),
