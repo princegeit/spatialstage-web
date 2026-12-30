@@ -198,7 +198,7 @@
     say(text) { if (text !== this.said) { this.said = text; this.tell({ say: text }); } }
     // Sound of deck k from this moment (s) on: before the bar `after`, only once the song was there.
     held(p) { if (!this.afterAt || this.reached) return p; if (p >= this.afterAt - 0.05) { this.reached = true; return p; } return this.afterAt; }
-    here() { const n = this.live.at; return n.id === this.baseId ? { p: n.position + (n.playing ? Math.min(3, clock() - n.t) : 0), playing: n.playing } : { p: 0, playing: false }; }
+    here() { const n = this.live.at; return n.id === this.baseId ? { p: n.position + (n.playing ? Math.min(3, clock() - n.t) * (n.rate || 1) : 0), playing: n.playing } : { p: 0, playing: false }; }
     async begin() {
       const io = this.live.io, song = this.song = this.live.song(this.name); this.say('Opening it…'); await song.open(); if (this.off) return; await song.shelve(); if (this.off) return;
       let faint = '', stems = this.stems.filter((s) => SPLITS.includes(s)); const all = stems.length === SPLITS.length || this.stems.length > SPLITS.length, no = await io.cannot(); if (this.off) return;
@@ -312,7 +312,7 @@
     constructor(live, o) { Object.assign(this, { have: [], lead: 0.5, over: XF, ahead: 0 }, o); this.live = live; this.out = []; this.took = 1; this.asked = 0; this.off = false; }
     tell(m) { if (!this.off) this.live.io.told(this.run, m); }
     async begin() { const io = this.live.io, no = await io.cannot(); if (this.off) return; if (no) { this.tell({ no }); this.live.unown(this.run); return; } const song = this.song = this.live.song(this.name); await song.open(); this.step(); this.live.feed(); }
-    here() { const n = this.live.at, on = n.id === this.id; return { p: on ? n.position + (n.playing ? Math.min(3, clock() - n.t) : 0) : this.from || 0, playing: on && n.playing }; }
+    here() { const n = this.live.at, on = n.id === this.id; return { p: on ? n.position + (n.playing ? Math.min(3, clock() - n.t) * (n.rate || 1) : 0) : this.from || 0, playing: on && n.playing }; }
     // The first stretch from `from` on that is not there: [from, to, does it go on from something], or null.
     gap(l, from, end) { let on = false; for (const [a, b] of l) { if (b <= from) continue; if (a > from) return [from, a, on]; from = b; on = true; } return from < end - 2 * this.over ? [from, end, on] : null; }
     step() {

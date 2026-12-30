@@ -21,6 +21,7 @@
 //     host.open(s, what)    'motion' | 'effect' | 'input' (added stems)          host.opened(s, what)
 //     host.library()        async: session.js library()              host.songs()   [{ name, title, duration }] in the list's order
 //     host.loop()           { on, len: 'song' | 16 | 8 | 4 | 2 | 1, bar } | null     host.setLoop({ on, len })   the loop beside Play and Stop
+//     host.tempo()          { rate, bpm } | null (there is none)                        host.setTempo(rate)        the tempo knob beside them; in tune as recorded
 //   stage.foot(s)           the html of the lower half of a card   stage.bind(s, card)
 //   stage.cards()  stage.bar()  stage.levels()                     something may have changed
 //   stage.columns(row, name)   puts tempo and key into a row of the playlist     stage.listed()  the rows are there
@@ -43,6 +44,9 @@
             display: grid; grid-template-columns: auto minmax(180px, 1.1fr) minmax(200px, 1.6fr) minmax(130px, 210px); align-items: center; gap: 6px 18px; }
   body.nb-off #nowBar { display: none; }
   #nowBar #transportBar { margin: 0; gap: 6px; } #nowBar #progressRow, #nowBar #volumeRow { margin: 0; }
+  .nb-tempo { display: inline-flex; flex-direction: column; align-items: center; justify-content: center; width: 46px; height: 44px; padding: 0; border: 1px solid rgba(255,255,255,0.15); border-radius: 8px; background: rgba(255,255,255,0.06); color: #ccc; cursor: ns-resize; touch-action: none; user-select: none; -webkit-user-select: none; }
+  .nb-tempo svg { width: 26px; height: 26px; } .nb-tempo circle { fill: #111; stroke: rgba(255,255,255,0.3); stroke-width: 2; } .nb-tempo line { stroke: #ccc; stroke-width: 3; stroke-linecap: round; }
+  .nb-tempo b { font-size: 0.6rem; line-height: 1; font-variant-numeric: tabular-nums; } .nb-tempo.on { border-color: #0f8; color: #0f8; } .nb-tempo.on line { stroke: #0f8; } .nb-tempo:disabled { opacity: 0.45; cursor: default; }
   .nb-loop { display: inline-flex; } .nb-loop-btn { position: relative; border-radius: 8px 0 0 8px; } .nb-loop-btn b { position: absolute; right: 4px; bottom: 2px; font-size: 0.6rem; line-height: 1; }
   #nowBar .nb-loop-btn.on { background: #0f8; border-color: #0f8; color: #111; }
   .nb-loop select { width: 18px; padding: 0; border: 1px solid rgba(255,255,255,0.15); border-left: 0; border-radius: 0 8px 8px 0; color: transparent; font-size: 0.8rem; cursor: pointer; -webkit-appearance: none; appearance: none;
@@ -210,6 +214,26 @@
       b.addEventListener('click', () => { host.setLoop({ on: !(host.loop() || {}).on }); bar(); });
       len.addEventListener('change', () => { host.setLoop({ len: len.value === 'song' ? 'song' : Number(len.value), on: true }); len.blur(); bar(); });
     }
+    // The tempo, a knob beside it: drag it up or down (or the wheel, or the arrow keys); a double click: as recorded.
+    let tempo = null;
+    if (host.tempo) {
+      const k = h('button', 'nb-tempo'), v = h('b'); k.type = 'button'; k.id = 'tempoKnob'; k.setAttribute('role', 'slider'); k.setAttribute('aria-label', 'Tempo, percent'); k.setAttribute('aria-valuemin', '80'); k.setAttribute('aria-valuemax', '125');
+      k.innerHTML = '<svg viewBox="0 0 32 32" aria-hidden="true"><circle cx="16" cy="16" r="13"/><line x1="16" y1="16" x2="16" y2="6"/></svg>'; k.append(v);
+      (got('loopLen') ? got('loopLen').parentNode : got('stopBtn')).after(k); tempo = { k, v, line: k.querySelector('line'), drag: null };
+      const rate = () => (host.tempo() || {}).rate || 1, to = (r) => { if (k.disabled) return; host.setTempo(Math.round(Math.max(0.8, Math.min(1.25, r)) * 1000) / 1000); bar(); };
+      k.addEventListener('pointerdown', (e) => { if (e.button || k.disabled) return; tempo.drag = { y: e.clientY, from: rate() }; k.setPointerCapture(e.pointerId); });
+      k.addEventListener('pointermove', (e) => { const d = tempo.drag; if (d) to(d.from + Math.round((d.y - e.clientY) / 4) * 0.005); });
+      for (const t of ['pointerup', 'pointercancel']) k.addEventListener(t, () => { tempo.drag = null; });
+      k.addEventListener('dblclick', () => to(1));
+      k.addEventListener('wheel', (e) => { e.preventDefault(); to(rate() + (e.deltaY < 0 ? 0.005 : -0.005)); }, { passive: false });
+      k.addEventListener('keydown', (e) => { const d = { ArrowUp: 0.005, ArrowRight: 0.005, ArrowDown: -0.005, ArrowLeft: -0.005, PageUp: 0.05, PageDown: -0.05 }[e.key]; if (d !== undefined) to(rate() + d); else if (e.key === 'Home' || e.key === 'Enter') to(1); else return; e.preventDefault(); e.stopPropagation(); });
+    }
+    function tempoShown() {
+      const t = host.tempo(), r = (t && t.rate) || 1, pc = Math.round((r - 1) * 1000) / 10; tempo.k.disabled = !t; cls(tempo.k, 'on', r !== 1);
+      set(tempo.v, (pc > 0 ? '+' : '') + pc + '%'); tempo.line.setAttribute('transform', 'rotate(' + Math.round(r < 1 ? (r - 1) / 0.2 * 140 : (r - 1) / 0.25 * 140) + ' 16 16)');
+      tempo.k.setAttribute('aria-valuenow', String(Math.round(r * 1000) / 10));
+      tip(tempo.k, !t ? 'Tempo: not with this' : 'Tempo ' + Math.round(r * 1000) / 10 + '% of the song\u2019s own' + (tempo.bpm ? ', ' + Math.round(tempo.bpm * r * 10) / 10 + ' BPM' : '') + '; the pitch stays. Drag up or down; double click: as recorded.');
+    }
     function loopShown(there) {
       const l = host.loop() || { on: false, len: 'song' }, bars = l.len === 'song' ? 0 : Number(l.len), some = bars === 1 ? '1 bar' : bars + ' bars';
       cls(loop.b, 'on', l.on); loop.b.setAttribute('aria-pressed', String(!!l.on)); set(loop.n, bars ? String(bars) : ''); loop.b.disabled = loop.len.disabled = !there;
@@ -268,7 +292,7 @@
     function bar() {
       const n = host.now(), bad = n.trouble || ''; if (loop) loopShown(!!n.title); cls(facts, 'bad', !!bad); set(ill, bad); ill.hidden = !bad; help.hidden = !(bad && n.help); if (n.help) { set(help, n.help.text); help.onclick = n.help.go; }
       const v = host.session(), f = lib[n.name] || {}, live = v && v.song && v.song.name === n.name && v.beat && !v.beat.at ? 60 / v.beat.P : null, t = live || f.bpm, w = host.dj();
-      set(title, n.title || (n.sep ? 'Live separate' : 'No song loaded')); tip(title, n.title || ''); set(bpm, n.title && t ? (!live && f.loose ? '~' : '') + round(t) + ' BPM' : ''); bpm.hidden = !bpm.textContent;
+      set(title, n.title || (n.sep ? 'Live separate' : 'No song loaded')); tip(title, n.title || ''); set(bpm, n.title && t ? (!live && f.loose ? '~' : '') + round(t * ((host.tempo && (host.tempo() || {}).rate) || 1)) + ' BPM' : ''); bpm.hidden = !bpm.textContent; if (tempo) { tempo.bpm = n.title ? t : 0; tempoShown(); }
       const c = f.camelot || (live && v.camelot) || '', kn = f.key || (live && v.key) || ''; set(key, n.title && c ? 'Key ' + c + (kn ? ' (' + kn + ')' : '') : ''); key.hidden = !key.textContent;
       const next = w && w.next ? 'next: ' + w.next.title : ''; set(more, n.loading !== null && n.loading !== undefined ? 'loading ' + Math.round(n.loading * 100) + '%' : !n.title ? (n.sep ? 'takes the sound that comes in apart' : 'pick one from Songs') : [n.playing ? '' : 'paused', w && w.mixing ? 'mixing' : '', next].filter(Boolean).join(' · '));
       let shown = 0;
